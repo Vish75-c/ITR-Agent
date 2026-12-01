@@ -602,8 +602,12 @@ def open_ais_statement(tab, log):
     only offers the current year, so without this the agent can fetch one year only.
 
     Tries each 'AIS' tab/link (content-area ones first) and keeps the one that reveals a year
-    selector. Returns True when a year selector is present; does not rely on the LLM."""
-    if find_fy_picker(tab) is not None or fy_controls_present(tab):
+    selector. Returns True when a year selector is present; does not rely on the LLM.
+
+    Uses the read-only `fy_controls_present` (never `find_fy_picker`, which CLICKS candidate
+    triggers to probe for options) so this presence-check has no side effects -- otherwise a
+    download button that happens to carry "F.Y. 20xx-yy" could be clicked here by accident."""
+    if fy_controls_present(tab):
         return True
     for _ in range(6):
         try:
@@ -624,10 +628,76 @@ def open_ais_statement(tab, log):
             tab.evaluate(_MARK_AIS_TRIED_JS)        # don't click the same control twice
         except PWError:
             pass
-        if find_fy_picker(tab) is not None or fy_controls_present(tab):
+        if fy_controls_present(tab):
             log("  AIS statement view open; financial-year selector present")
             return True
     return False
+
+
+# The AIS statement view (where the year dropdown is, reached for non-current years) has no
+# single "Download AIS/TIS" button. Instead it shows two cards -- "Annual Information Statement
+# (AIS - Form 168)" and "Taxpayer Information Summary (TIS)" -- each with its own download
+# control. This tags the AIS card's control (not the TIS one) so the download is deterministic.
+_TAG_AIS_DOWNLOAD_JS = """() => {
+    const vis = (el) => { const r = el.getBoundingClientRect();
+        return r.width > 1 && r.height > 1 && getComputedStyle(el).visibility !== 'hidden'; };
+    const norm = (s) => (s || '').replace(/\\s+/g, ' ').trim();
+    document.querySelectorAll('[data-ais-dl]').forEach((e) => e.removeAttribute('data-ais-dl'));
+    // The statement-view AIS card title is "Annual Information Statement (AIS - Form 168)" (the
+    // card's own download control, often an icon button, sits right after it). The download
+    // DIALOG, opened later, also lists "... - Form 168 - PDF/JSON" rows: exclude those by their
+    // format suffix. Match on innerText (the title may be nested), kept short so a whole-page
+    // container that happens to contain the phrase is not matched.
+    const labels = [...document.querySelectorAll('div, span, h1, h2, h3, h4, p, a')].filter((el) => {
+        const t = norm(el.innerText || el.textContent);
+        return vis(el) && t.length <= 55 && /annual information statement/i.test(t)
+            && /form\\s*168/i.test(t) && !/\\b(pdf|json|csv)\\b|utility/i.test(t);
+    });
+    // Signature of a control: its own text/aria/title/class plus any icon class or <use href>
+    // inside it, lower-cased -- so a download icon button with no visible text is recognised.
+    const sig = (b) => {
+        const parts = [b.getAttribute('aria-label'), b.getAttribute('title'), b.getAttribute('class'), norm(b.innerText)];
+        b.querySelectorAll('[class], use, [href]').forEach((e) => {
+            parts.push(e.getAttribute('class'), e.getAttribute('href'), e.getAttribute('xlink:href'));
+        });
+        return parts.filter(Boolean).join(' ').toLowerCase();
+    };
+    for (const lab of labels) {
+        let box = lab;
+        for (let i = 0; i < 3 && box; i++, box = box.parentElement) {
+            // Controls of THIS card: at/after the AIS title in document order (so the TIS card's
+            // control, which precedes the title, is excluded), scoped to the card by `box`.
+            let btns = [...box.querySelectorAll('button, a[role="button"], a[href]')].filter(vis)
+                .filter((b) => !(lab.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_PRECEDING));
+            if (!btns.length) continue;
+            // The AIS card has a share/upload icon AND a download icon. Choose download: prefer
+            // one that signals it; else drop share/upload/print/view; else take the last
+            // (download sits to the right of share).
+            const dl = btns.find((b) => /download|save/.test(sig(b)));
+            const notShare = btns.filter((b) => !/upload|share|feedback|print|view|email/.test(sig(b)));
+            const pick = dl || (notShare.length ? notShare[notShare.length - 1] : btns[btns.length - 1]);
+            pick.setAttribute('data-ais-dl', '1');
+            return norm(lab.innerText || lab.textContent).slice(0, 50);
+        }
+    }
+    return null;
+}"""
+
+
+def find_ais_download_opener(tab):
+    """A locator for the AIS card's download control on the statement view, or None.
+
+    The Instructions landing page has a single "Download AIS/TIS (F.Y. ...)" button; the
+    statement view (used for other years) has per-card controls instead. Returns the AIS
+    card's control so `download_ais` can open the same PDF/JSON dialog without the LLM."""
+    try:
+        found = tab.evaluate(_TAG_AIS_DOWNLOAD_JS)
+    except PWError:
+        found = None
+    if not found:
+        return None
+    loc = tab.locator("[data-ais-dl='1']").first
+    return loc if _visible(loc) else None
 
 
 def download_ais(tab, fmt, log, fy=None, ask_captcha=None, captcha_tries=3, assist=None):
@@ -662,6 +732,13 @@ def download_ais(tab, fmt, log, fy=None, ask_captcha=None, captcha_tries=3, assi
             opener.wait_for(state="visible", timeout=20000)
         except PWTimeout:
             opener = None
+        if opener is None:
+            # Statement view (reached for non-current years): no single "Download AIS/TIS"
+            # button; the AIS card has its own download control. Deterministic, no LLM needed.
+            opener = find_ais_download_opener(tab)
+            if opener is not None:
+                log("  using the AIS statement-view download control")
+        if opener is None:
             goal = ("Open the dialog that lists the AIS files to download as PDF or JSON. It used to "
                     "be the button 'Download AIS/TIS (F.Y. ...)'.")
             if not (assist and assist(tab, goal, lambda: _shown(find_row()))):
@@ -905,6 +982,11 @@ _TAG_FY_TRIGGERS_JS = """() => {
     for (const el of document.querySelectorAll('body *')) {
         const own = [...el.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join(' ');
         if (!FY.test(own) || !visible(el)) continue;
+        // A real year control reads like "2026-27" or "F.Y. 2026-27", not a sentence. The AIS
+        // Instructions page runs a notice ticker ("New Tax Year ... 2026-27 has been enabled in
+        // AIS.") whose year must not be mistaken for a year selector; skip long/notice-like text.
+        const ownT = own.replace(/\\s+/g, ' ').trim();
+        if (ownT.length > 28 || /enabled|has been|please|regret|w\\.e\\.f|with effect|notice|caused/i.test(ownT)) continue;
         let t = el;
         for (let i = 0; i < 5 && t && !interactive(t); i++) t = t.parentElement;
         if (!t || !interactive(t) || seen.has(t)) continue;
