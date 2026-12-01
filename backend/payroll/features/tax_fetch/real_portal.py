@@ -634,70 +634,370 @@ def open_ais_statement(tab, log):
     return False
 
 
-# The AIS statement view (where the year dropdown is, reached for non-current years) has no
-# single "Download AIS/TIS" button. Instead it shows two cards -- "Annual Information Statement
-# (AIS - Form 168)" and "Taxpayer Information Summary (TIS)" -- each with its own download
-# control. This tags the AIS card's control (not the TIS one) so the download is deterministic.
-_TAG_AIS_DOWNLOAD_JS = """() => {
-    const vis = (el) => { const r = el.getBoundingClientRect();
-        return r.width > 1 && r.height > 1 && getComputedStyle(el).visibility !== 'hidden'; };
+# After a download the portal can leave its popup (the "Download AIS related documents" dialog,
+# a message box) and a dark backdrop over the page; they swallow clicks on the year dropdown.
+_POPUP_JS_SHOWN = """
     const norm = (s) => (s || '').replace(/\\s+/g, ' ').trim();
-    document.querySelectorAll('[data-ais-dl]').forEach((e) => e.removeAttribute('data-ais-dl'));
-    // The statement-view AIS card title is "Annual Information Statement (AIS - Form 168)" (the
-    // card's own download control, often an icon button, sits right after it). The download
-    // DIALOG, opened later, also lists "... - Form 168 - PDF/JSON" rows: exclude those by their
-    // format suffix. Match on innerText (the title may be nested), kept short so a whole-page
-    // container that happens to contain the phrase is not matched.
-    const labels = [...document.querySelectorAll('div, span, h1, h2, h3, h4, p, a')].filter((el) => {
-        const t = norm(el.innerText || el.textContent);
-        return vis(el) && t.length <= 55 && /annual information statement/i.test(t)
-            && /form\\s*168/i.test(t) && !/\\b(pdf|json|csv)\\b|utility/i.test(t);
-    });
-    // Signature of a control: its own text/aria/title/class plus any icon class or <use href>
-    // inside it, lower-cased -- so a download icon button with no visible text is recognised.
-    const sig = (b) => {
-        const parts = [b.getAttribute('aria-label'), b.getAttribute('title'), b.getAttribute('class'), norm(b.innerText)];
-        b.querySelectorAll('[class], use, [href]').forEach((e) => {
-            parts.push(e.getAttribute('class'), e.getAttribute('href'), e.getAttribute('xlink:href'));
-        });
-        return parts.filter(Boolean).join(' ').toLowerCase();
+    const shown = (el) => {
+        const r = el.getBoundingClientRect();
+        if (r.width < 2 || r.height < 2) return false;
+        for (let e = el; e && e.nodeType === 1; e = e.parentElement) {
+            const st = getComputedStyle(e);
+            if (st.visibility === 'hidden' || st.display === 'none' || parseFloat(st.opacity) < 0.05) return false;
+        }
+        return true;
     };
-    for (const lab of labels) {
-        let box = lab;
-        for (let i = 0; i < 3 && box; i++, box = box.parentElement) {
-            // Controls of THIS card: at/after the AIS title in document order (so the TIS card's
-            // control, which precedes the title, is excluded), scoped to the card by `box`.
-            let btns = [...box.querySelectorAll('button, a[role="button"], a[href]')].filter(vis)
-                .filter((b) => !(lab.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_PRECEDING));
-            if (!btns.length) continue;
-            // The AIS card has a share/upload icon AND a download icon. Choose download: prefer
-            // one that signals it; else drop share/upload/print/view; else take the last
-            // (download sits to the right of share).
-            const dl = btns.find((b) => /download|save/.test(sig(b)));
-            const notShare = btns.filter((b) => !/upload|share|feedback|print|view|email/.test(sig(b)));
-            const pick = dl || (notShare.length ? notShare[notShare.length - 1] : btns[btns.length - 1]);
-            pick.setAttribute('data-ais-dl', '1');
-            return norm(lab.innerText || lab.textContent).slice(0, 50);
+    const d = (el) => '<' + el.tagName.toLowerCase() + (el.id ? '#' + el.id : '')
+        + (el.getAttribute('class') ? '.' + String(el.getAttribute('class')).trim().split(/\\s+/).slice(0, 3).join('.') : '') + '>';
+"""
+
+# What covers the centre of year trigger `i` (null when the dropdown itself would get the click).
+_COVERING_JS = "(i) => {" + _POPUP_JS_SHOWN + """
+    const t = document.querySelector('[data-fy-trigger="' + i + '"]');
+    if (!t) return null;
+    const r = t.getBoundingClientRect();
+    const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    if (!hit || hit === t || t.contains(hit) || hit.contains(t)) return null;
+    const box = hit.closest('[role="dialog"], [aria-modal="true"], .modal, mat-dialog-container, .cdk-overlay-pane, .p-dialog');
+    return d(hit) + (box && box !== hit ? ' inside ' + d(box) : '') + ' ' + norm(hit.innerText).slice(0, 80);
+}"""
+
+# The Close / Cancel / x control of a popup that is on screen.
+_TAG_POPUP_CLOSE_JS = "() => {" + _POPUP_JS_SHOWN + """
+    document.querySelectorAll('[data-popup-close]').forEach((e) => e.removeAttribute('data-popup-close'));
+    const boxes = [...document.querySelectorAll('[role="dialog"], [aria-modal="true"], .modal, .modal-dialog, '
+        + '.modal-content, mat-dialog-container, .cdk-overlay-pane, .p-dialog, .swal2-popup, [class*="popup" i]')].filter(shown);
+    for (const box of boxes) {
+        const ctl = [...box.querySelectorAll('button, a, [role="button"], img, i, span, mat-icon, svg')].filter(shown)
+            .find((el) => {
+                const t = norm(el.innerText || el.textContent);
+                const s = [el.getAttribute('aria-label'), el.getAttribute('title'), el.getAttribute('class'),
+                           el.getAttribute('src'), t].filter(Boolean).join(' ').toLowerCase();
+                return /^(×|✕|✖|x|close|cancel|ok|okay|done)$/i.test(t) || /(^|[^a-z])close([^a-z]|$)|btn-close|cancel|dismiss/.test(s);
+            });
+        if (ctl) {
+            ctl.setAttribute('data-popup-close', '1');
+            return (norm(ctl.innerText || ctl.textContent) || ctl.getAttribute('aria-label') || ctl.getAttribute('title') || d(ctl)).slice(0, 40);
         }
     }
     return null;
 }"""
 
 
-def find_ais_download_opener(tab):
-    """A locator for the AIS card's download control on the statement view, or None.
-
-    The Instructions landing page has a single "Download AIS/TIS (F.Y. ...)" button; the
-    statement view (used for other years) has per-card controls instead. Returns the AIS
-    card's control so `download_ais` can open the same PDF/JSON dialog without the LLM."""
+def _covering(tab, trigger_index):
     try:
-        found = tab.evaluate(_TAG_AIS_DOWNLOAD_JS)
+        return tab.evaluate(_COVERING_JS, trigger_index)
     except PWError:
-        found = None
-    if not found:
         return None
-    loc = tab.locator("[data-ais-dl='1']").first
-    return loc if _visible(loc) else None
+
+
+def dismiss_popups(tab, log, rounds=3):
+    """Close what a download left over the page: Escape, then the popup's own Close / Cancel / x
+    control. Returns how many popups were closed."""
+    closed = 0
+    for _ in range(rounds):
+        try:
+            tab.keyboard.press("Escape")
+            tab.wait_for_timeout(500)
+        except PWError:
+            pass
+        try:
+            label = tab.evaluate(_TAG_POPUP_CLOSE_JS)
+        except PWError:
+            label = None
+        if not label:
+            break
+        log(f"  closing a popup left on the page ('{label}')")
+        ctl = tab.locator("[data-popup-close='1']").first
+        try:
+            ctl.click(timeout=5000)
+        except PWError:
+            try:
+                ctl.click(timeout=5000, force=True)
+            except PWError:
+                break
+        closed += 1
+        tab.wait_for_timeout(800)
+    return closed
+
+
+# The AIS statement view (where the year dropdown is) has no single "Download AIS/TIS" button.
+# It shows two cards, "Taxpayer Information Summary (TIS)" and "Annual Information Statement
+# (AIS - Form 168)" (older years: "(AIS)"). The AIS card carries several small icons: a share /
+# upload icon, a download icon and an info bulb, and they are not necessarily <button>s. Rather
+# than guess which icon is the download, the agent tags every clickable icon on the AIS card
+# (download-named or bottom-right first), clicks them one at a time and keeps the one that
+# actually starts the download, opens the download dialog / format menu or asks for the CAPTCHA.
+_TAG_AIS_CARD_JS = """() => {
+    const norm = (s) => (s || '').replace(/\\s+/g, ' ').trim();
+    const shown = (el) => {
+        const r = el.getBoundingClientRect();
+        if (r.width < 2 || r.height < 2) return false;
+        for (let e = el; e && e.nodeType === 1; e = e.parentElement) {
+            const st = getComputedStyle(e);
+            if (st.visibility === 'hidden' || st.display === 'none' || parseFloat(st.opacity) < 0.05) return false;
+        }
+        return true;
+    };
+    document.querySelectorAll('[data-ais-cand]').forEach((e) => e.removeAttribute('data-ais-cand'));
+    // The AIS card's title (not the page heading "AIS - Annual Information Statement", not the
+    // download dialog's "... - PDF / - JSON" rows, not the TIS card).
+    const titles = [...document.querySelectorAll('div, span, h1, h2, h3, h4, h5, h6, p, a, strong, b, label')]
+        .filter((el) => {
+            const t = norm(el.innerText || el.textContent);
+            return t.length <= 60 && /annual information statement/i.test(t) && /\\(\\s*AIS\\b|form\\s*\\d/i.test(t)
+                && !/\\b(pdf|json|csv)\\b|utility|download|taxpayer information summary/i.test(t) && shown(el);
+        });
+    if (!titles.length) return null;
+    const title = titles.find((t) => !titles.some((o) => o !== t && t.contains(o))) || titles[0];
+    // The card: the largest ancestor of the title that does not also hold the TIS card.
+    let card = title;
+    for (let i = 0; i < 8 && card.parentElement && card.parentElement !== document.body; i++) {
+        const t = norm(card.parentElement.innerText || '');
+        if (/taxpayer information summary/i.test(t) || t.length > 160) break;
+        card = card.parentElement;
+    }
+    const SVG_INNER = ['path', 'g', 'use', 'circle', 'rect', 'line', 'polyline', 'polygon', 'ellipse',
+                       'defs', 'title', 'symbol', 'mask', 'clippath', 'lineargradient', 'stop'];
+    const sig = (el) => {
+        const parts = [el.getAttribute('aria-label'), el.getAttribute('title'), el.getAttribute('class'),
+                       el.getAttribute('mattooltip'), el.getAttribute('ngbtooltip'), el.getAttribute('data-original-title'),
+                       el.getAttribute('src'), norm(el.textContent).slice(0, 60)];
+        el.querySelectorAll('*').forEach((e) => parts.push(e.getAttribute('class'), e.getAttribute('href'),
+                                                           e.getAttribute('xlink:href'), e.getAttribute('src')));
+        return parts.filter(Boolean).join(' ').toLowerCase();
+    };
+    const iconish = (el) => {
+        const tag = el.tagName.toLowerCase();
+        if (SVG_INNER.includes(tag) || el === card || el.contains(title) || !shown(el)) return false;
+        const r = el.getBoundingClientRect();
+        if (r.width > 90 || r.height > 90) return false;
+        if (el.matches('button, a, [role="button"], [role="link"], [onclick], [tabindex], input[type="button"], input[type="image"]')) return true;
+        if (['svg', 'img', 'i', 'mat-icon', 'em'].includes(tag)) return true;
+        return getComputedStyle(el).cursor === 'pointer'
+            && !(el.parentElement && getComputedStyle(el.parentElement).cursor === 'pointer');
+    };
+    let cands = [...card.querySelectorAll('*')].filter(iconish);
+    cands = cands.filter((el) => !cands.some((o) => o !== el && o.contains(el)));   // outermost only
+    const isDl = (el) => (/download|save_alt|arrow-down|arrow_down|arrowdown/.test(sig(el)) ? 1 : 0);
+    const isOther = (el) => (/upload|share|feedback|info|help|tooltip|bulb|idea|print|email|view/.test(sig(el)) ? 1 : 0);
+    const box = (el) => el.getBoundingClientRect();
+    cands.sort((a, b) => (isDl(b) - isDl(a)) || (isOther(a) - isOther(b))
+        || (Math.round(box(b).top / 10) - Math.round(box(a).top / 10)) || (box(b).left - box(a).left));
+    const fresh = cands.filter((el) => !el.hasAttribute('data-ais-cand-tried'));
+    fresh.forEach((el, i) => el.setAttribute('data-ais-cand', String(i)));
+    const desc = (el) => {
+        const r = box(el), cls = (el.getAttribute('class') || '').trim().split(/\\s+/).filter(Boolean).slice(0, 3).join('.');
+        const lab = el.getAttribute('aria-label') || el.getAttribute('title') || el.getAttribute('mattooltip')
+            || norm(el.textContent).slice(0, 20);
+        return '<' + el.tagName.toLowerCase() + (cls ? '.' + cls : '') + (lab ? ' "' + lab + '"' : '') + '> at x='
+            + Math.round(r.left) + ' y=' + Math.round(r.top) + ' (' + Math.round(r.width) + 'x' + Math.round(r.height) + ')';
+    };
+    // The card's markup in short (tags, classes, icon names, sizes), logged when nothing works.
+    const lines = [];
+    const walk = (el, depth) => {
+        const tag = el.tagName.toLowerCase();
+        if (lines.length >= 70 || (SVG_INNER.includes(tag) && tag !== 'use')) return;
+        const r = el.getBoundingClientRect(), st = getComputedStyle(el);
+        const own = norm([...el.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join(' ')).slice(0, 40);
+        const attrs = ['role', 'aria-label', 'title', 'mattooltip', 'href', 'xlink:href', 'src', 'type']
+            .map((a) => (el.getAttribute(a) ? a + '="' + String(el.getAttribute(a)).slice(0, 40) + '"' : ''))
+            .filter(Boolean).join(' ');
+        const cls = (el.getAttribute('class') || '').trim().slice(0, 50);
+        lines.push('  '.repeat(depth) + '<' + tag + (cls ? ' class="' + cls + '"' : '') + (attrs ? ' ' + attrs : '')
+            + (el.hasAttribute('onclick') ? ' onclick' : '') + '> ' + own + ' [' + Math.round(r.width) + 'x'
+            + Math.round(r.height) + (st.cursor === 'pointer' ? ' pointer' : '') + ']');
+        [...el.children].forEach((c) => walk(c, depth + 1));
+    };
+    walk(card, 0);
+    return { title: norm(title.innerText || title.textContent).slice(0, 60),
+             cands: fresh.map((el, i) => ({ i, desc: desc(el) })), skeleton: lines.join('\\n') };
+}"""
+
+# A small menu / popup of formats that the card's download icon may open instead of the
+# full dialog: find the option for `fmt` (e.g. JSON) that was not on screen before the click.
+_FMT_JS_COMMON = """
+    const norm = (s) => (s || '').replace(/\\s+/g, ' ').trim();
+    const shown = (el) => {
+        const r = el.getBoundingClientRect();
+        if (r.width < 2 || r.height < 2) return false;
+        for (let e = el; e && e.nodeType === 1; e = e.parentElement) {
+            const st = getComputedStyle(e);
+            if (st.visibility === 'hidden' || st.display === 'none' || parseFloat(st.opacity) < 0.05) return false;
+        }
+        return true;
+    };
+    const re = new RegExp('(^|[^a-z])' + fmt.toLowerCase() + '([^a-z]|$)');
+    const SEL = 'button, a, li, label, [role="menuitem"], [role="option"], [role="radio"], [role="button"], '
+              + 'input[type="radio"], span, div, p';
+    const text = (el) => norm(el.innerText || el.value || el.getAttribute('aria-label') || '');
+    const matches = (el) => {
+        const t = text(el);
+        return !!t && t.length <= 80 && re.test(t.toLowerCase())
+            && !/taxpayer information summary|\\(tis\\)/i.test(t) && shown(el);
+    };
+"""
+
+_MARK_PRE_FMT_JS = "(fmt) => {" + _FMT_JS_COMMON + """
+    document.querySelectorAll('[data-pre-fmt]').forEach((e) => e.removeAttribute('data-pre-fmt'));
+    document.querySelectorAll(SEL).forEach((el) => { if (matches(el)) el.setAttribute('data-pre-fmt', '1'); });
+}"""
+
+_TAG_FMT_OPTION_JS = "(fmt) => {" + _FMT_JS_COMMON + """
+    document.querySelectorAll('[data-fmt-opt]').forEach((e) => e.removeAttribute('data-fmt-opt'));
+    const c = [...document.querySelectorAll(SEL)].filter((el) => !el.hasAttribute('data-pre-fmt') && matches(el));
+    const inner = c.filter((el) => !c.some((o) => o !== el && el.contains(o)));
+    if (!inner.length) return null;
+    let el = inner[0];
+    const cl = el.closest('button, a, label, li, [role="menuitem"], [role="option"], [role="radio"], [role="button"]');
+    if (cl && text(cl).length <= 80) el = cl;
+    el.setAttribute('data-fmt-opt', '1');
+    return text(el).slice(0, 60) || el.tagName.toLowerCase();
+}"""
+
+_CARD_EFFECTS = {"download": "started the download", "page": "opened a new tab", "captcha": "asked for the CAPTCHA",
+                 "dialog": "opened the download dialog", "options": "opened a menu of file formats"}
+
+
+def _ais_card(tab):
+    try:
+        return tab.evaluate(_TAG_AIS_CARD_JS)
+    except PWError:
+        return None
+
+
+def _fmt_option(tab, fmt):
+    try:
+        return tab.evaluate(_TAG_FMT_OPTION_JS, fmt)
+    except PWError:
+        return None
+
+
+def _card_click_effect(tab, fmt, downloads, pages, n_pages, find_row, timeout_s=7):
+    """What a click on an AIS card control did, as a key of _CARD_EFFECTS, or None."""
+    end = time.time() + timeout_s
+    while time.time() < end:
+        if downloads:
+            return "download"
+        if len(pages) > n_pages:
+            return "page"
+        if first_visible(tab, CAPTCHA_INPUTS) is not None:
+            return "captcha"
+        if _shown(find_row()):
+            return "dialog"
+        if _fmt_option(tab, fmt) is not None:
+            return "options"
+        tab.wait_for_timeout(400)
+    return None
+
+
+def _undo_card_click(tab, pages, n_pages):
+    """Close whatever a wrong control opened (a tab, a tooltip, the feedback upload popup)."""
+    for p in pages[n_pages:]:
+        try:
+            p.close()
+        except PWError:
+            pass
+    del pages[n_pages:]
+    try:
+        tab.keyboard.press("Escape")
+        tab.wait_for_timeout(600)
+    except PWError:
+        pass
+    close_dialog(tab)
+
+
+def _open_ais_card_download(tab, fmt, log, downloads, pages, find_row):
+    """Statement view: click the AIS card's controls until one starts the download, opens the
+    download dialog or a format menu, or asks for the CAPTCHA. Returns (effect, locator of that
+    control), or (None, None) when the card is not on the page or nothing worked -- in the
+    latter case the card's markup is logged so the right control can be pinned."""
+    try:
+        tab.evaluate("() => document.querySelectorAll('[data-ais-cand-tried], [data-ais-dl]')"
+                     ".forEach((e) => { e.removeAttribute('data-ais-cand-tried'); e.removeAttribute('data-ais-dl'); })")
+    except PWError:
+        pass
+    card = _ais_card(tab)
+    if not card:
+        return None, None
+    skeleton = card.get("skeleton") or ""
+    log(f"  AIS statement view: trying the controls on the '{card['title']}' card")
+    tried = []
+    no_chooser = lambda chooser: None          # an upload icon must not open a native file dialog
+    tab.on("filechooser", no_chooser)
+    try:
+        try:
+            tab.evaluate(_MARK_PRE_FMT_JS, fmt)
+        except PWError:
+            pass
+        for attempt in range(6):
+            if attempt:
+                card = _ais_card(tab)
+            cands = (card or {}).get("cands") or []
+            if not cands:
+                break
+            c = cands[0]
+            loc = tab.locator(f"[data-ais-cand='{c['i']}']").first
+            try:
+                loc.evaluate("(e) => e.setAttribute('data-ais-cand-tried', '1')")
+            except PWError:
+                pass
+            n_pages = len(pages)
+            log(f"  clicking {c['desc']}")
+            try:
+                loc.click(timeout=5000)
+            except PWError:
+                try:
+                    loc.click(timeout=5000, force=True)
+                except PWError as e:
+                    tried.append(f"{c['desc']}: could not be clicked ({_short(e)})")
+                    continue
+            effect = _card_click_effect(tab, fmt, downloads, pages, n_pages, find_row)
+            if effect:
+                log(f"  that worked: it {_CARD_EFFECTS[effect]}")
+                try:
+                    loc.evaluate("(e) => e.setAttribute('data-ais-dl', '1')")
+                except PWError:
+                    pass
+                return effect, tab.locator("[data-ais-dl='1']").first
+            tried.append(f"{c['desc']}: nothing happened")
+            _undo_card_click(tab, pages, n_pages)
+    finally:
+        tab.remove_listener("filechooser", no_chooser)
+    log("  no control on the AIS card started the download. What each one did:\n  "
+        + "\n  ".join(tried or ["(the card has no clickable controls)"]))
+    log("  AIS card markup, to pin the download control:\n" + skeleton)
+    return None, None
+
+
+def _choose_fmt_option(tab, fmt, log):
+    """The card's download icon opened a small menu of formats: choose `fmt`, and press the
+    Download / Proceed button when the choice is a radio button."""
+    label = _fmt_option(tab, fmt)
+    if label is None:
+        return False
+    opt = tab.locator("[data-fmt-opt='1']").first
+    try:
+        kind = opt.evaluate("(e) => [e.tagName, e.getAttribute('role') || '', e.type || '', "
+                            "(e.querySelector('input') || {}).type || ''].join(' ').toLowerCase()")
+    except PWError:
+        kind = ""
+    log(f"  choosing '{label}'")
+    _click(opt)
+    tab.wait_for_timeout(1000)
+    if re.search(r"radio|checkbox|label|option", kind) and first_visible(tab, CAPTCHA_INPUTS) is None:
+        confirm = tab.get_by_role("button", name=re.compile(r"^\s*(download|proceed|submit|ok|continue|generate)\b", I))
+        try:
+            count = confirm.count()
+        except PWError:
+            count = 0
+        for i in range(count - 1, -1, -1):
+            b = confirm.nth(i)
+            if _shown(b):
+                log("  pressing " + ((b.text_content() or "").strip()[:30] or "the confirm button"))
+                _click(b)
+                break
+    return True
 
 
 def download_ais(tab, fmt, log, fy=None, ask_captcha=None, captcha_tries=3, assist=None):
@@ -727,24 +1027,30 @@ def download_ais(tab, fmt, log, fy=None, ask_captcha=None, captcha_tries=3, assi
     try:
         # Let the AIS page finish loading its data first (clicking too early does nothing).
         _settle(tab, 20000, 2500)
-        opener = tab.locator("button", has_text=AIS_TIS_BUTTON_RE).first
-        try:
-            opener.wait_for(state="visible", timeout=20000)
-        except PWTimeout:
-            opener = None
-        if opener is None:
-            # Statement view (reached for non-current years): no single "Download AIS/TIS"
-            # button; the AIS card has its own download control. Deterministic, no LLM needed.
-            opener = find_ais_download_opener(tab)
-            if opener is not None:
-                log("  using the AIS statement-view download control")
-        if opener is None:
+        effect = None     # what the AIS card's control opened (statement view only)
+        if _shown(find_row()):
+            # The dialog is still open from this year's previous file (the JSON before the PDF).
+            log("  the download dialog is still open")
+            effect = "dialog"
+            opener = next((loc for loc in (tab.locator("[data-ais-dl='1']").first,
+                                           tab.locator("button", has_text=AIS_TIS_BUTTON_RE).first) if _visible(loc)), None)
+        else:
+            opener = tab.locator("button", has_text=AIS_TIS_BUTTON_RE).first
+            try:
+                opener.wait_for(state="visible", timeout=20000)
+            except PWTimeout:
+                opener = None
+            if opener is None:
+                # Statement view (reached for every year once the year dropdown is used): no single
+                # "Download AIS/TIS" button. Try the AIS card's own icons until one opens the download.
+                effect, opener = _open_ais_card_download(tab, fmt, log, downloads, pages, find_row)
+        if opener is None and effect is None:
             goal = ("Open the dialog that lists the AIS files to download as PDF or JSON. It used to "
                     "be the button 'Download AIS/TIS (F.Y. ...)'.")
             if not (assist and assist(tab, goal, lambda: _shown(find_row()))):
                 log(dump_controls(tab))
                 raise PortalStop("element_missing", '"Download AIS/TIS" button not found on the AIS page.')
-        if opener is not None:
+        elif effect is None:
             log("  opening the Download AIS/TIS dialog")
             _click(opener)
             try:
@@ -752,13 +1058,17 @@ def download_ais(tab, fmt, log, fy=None, ask_captcha=None, captcha_tries=3, assi
             except PWTimeout:
                 pass
             tab.wait_for_timeout(1500)
-        offers = _ais_dialog_rows(tab)
-        if offers:
-            log("  the dialog offers: " + " | ".join(offers))
-        row = find_row()
+        if effect in (None, "dialog"):
+            offers = _ais_dialog_rows(tab)
+            if offers:
+                log("  the dialog offers: " + " | ".join(offers))
 
         button = None
-        if not _visible(row):
+        if effect in ("download", "page", "captcha"):
+            pass                                   # the file (or its CAPTCHA) is already on the way
+        elif effect == "options" and _choose_fmt_option(tab, fmt, log):
+            pass
+        elif not _visible(row := find_row()):
             goal = (f"Click the Download button for the Annual Information Statement (AIS) {fmt} file"
                     + (" (the JSON for the AIS Utility, not the PDF)" if fmt == "JSON" else "")
                     + ". Do not choose the Taxpayer Information Summary (TIS).")
@@ -968,8 +1278,17 @@ FY_RE = re.compile(r"(20\d{2})\s*-\s*(?:20)?(\d{2})(?!\d)")
 
 _TAG_FY_TRIGGERS_JS = """() => {
     const FY = /20\\d{2}\\s*-\\s*(?:20)?\\d{2}(?!\\d)/;
-    const visible = (el) => { const r = el.getBoundingClientRect();
-        return r.width > 1 && r.height > 1 && getComputedStyle(el).visibility !== 'hidden'; };
+    // Visible to a person: also not inside a faded-out (opacity 0) or hidden ancestor, such as
+    // the previous year's download dialog that the portal keeps in the page.
+    const visible = (el) => {
+        const r = el.getBoundingClientRect();
+        if (r.width <= 1 || r.height <= 1) return false;
+        for (let e = el; e && e.nodeType === 1; e = e.parentElement) {
+            const st = getComputedStyle(e);
+            if (st.visibility === 'hidden' || st.display === 'none' || parseFloat(st.opacity) < 0.05) return false;
+        }
+        return true;
+    };
     const interactive = (el) => {
         const tag = el.tagName.toLowerCase(), role = el.getAttribute('role') || '';
         return ['select', 'mat-select', 'ng-select', 'button', 'a', 'p-dropdown'].includes(tag)
@@ -994,7 +1313,10 @@ _TAG_FY_TRIGGERS_JS = """() => {
         if (/download ais|download tis/i.test(text) || text.length > 80) continue;
         seen.add(t);
         t.setAttribute('data-fy-trigger', String(out.length));
-        out.push({ i: out.length, text, tag: t.tagName.toLowerCase(), role: t.getAttribute('role') || '' });
+        const dd = t.hasAttribute('aria-haspopup') || /dropdown|select|picker|combobox/i.test(t.className || '')
+            || ['select', 'mat-select', 'ng-select', 'p-dropdown'].includes(t.tagName.toLowerCase())
+            || ['combobox', 'listbox'].includes(t.getAttribute('role') || '');
+        out.push({ i: out.length, text, tag: t.tagName.toLowerCase(), role: t.getAttribute('role') || '', dd });
     }
     return out;
 }"""
@@ -1242,18 +1564,48 @@ def select_fy(tab, picker, key, log):
         if picker["kind"] == "buttons":
             target = next((t for t in triggers if fy_key(t["text"]) == key), None)
             if not target:
+                log(f"  no button for F.Y. {key} on the page (year controls: "
+                    + (", ".join(t["text"] for t in triggers) or "none") + ")")
                 return False
             _click(tab.locator(f"[data-fy-trigger='{target['i']}']").first)
         else:
             if not triggers:
+                log("  the year dropdown is not on the page (or something is covering it)")
                 return False
-            if fy_key(triggers[0]["text"]) != key:
-                options = _open_fy_dropdown(tab, triggers[0]["i"])
+            # The real dropdown (e.g. the "F.Y. 2026-27" toggle), not some other control that
+            # happens to show a year.
+            trig = next((t for t in triggers if t.get("dd")), triggers[0])
+            if fy_key(trig["text"]) != key:
+                cover = _covering(tab, trig["i"])
+                if cover:
+                    log(f"  the year dropdown is covered by {cover}")
+                    dismiss_popups(tab, log)
+                    try:
+                        triggers = tab.evaluate(_TAG_FY_TRIGGERS_JS)
+                    except PWError:
+                        triggers = []
+                    if not triggers:
+                        log("  the year dropdown is gone after closing the popup")
+                        return False
+                    trig = next((t for t in triggers if t.get("dd")), triggers[0])
+                    cover = _covering(tab, trig["i"])
+                    if cover:
+                        log(f"  the year dropdown is still covered by {cover}")
+                        return False
+                options = _open_fy_dropdown(tab, trig["i"])
                 option = next((o for o in options if fy_key(o["text"]) == key), None)
                 if not option:
                     _close_fy_dropdown(tab)
+                    log(f"  the year dropdown '{trig['text']}' "
+                        + (f"lists {', '.join(o['text'] for o in options)}, not F.Y. {key}" if options
+                           else "did not open (a popup may be covering it)"))
                     return False
-                _click(tab.locator(f"[data-fy-opt='{option['i']}']").first)
+                try:
+                    _click(tab.locator(f"[data-fy-opt='{option['i']}']").first)
+                except PWError as e:
+                    _close_fy_dropdown(tab)
+                    log(f"  could not choose F.Y. {key} in the dropdown: " + _short(e))
+                    return False
     _settle(tab, 20000, 1500)
     shown = current_fy(tab)
     for _ in range(20):

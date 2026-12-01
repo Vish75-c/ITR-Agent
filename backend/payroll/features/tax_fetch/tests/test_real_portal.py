@@ -104,7 +104,7 @@ AIS_HTML = """<!doctype html><html><body>
 <button id="open">OPENER_LABEL</button>
 YEAR_SELECT
 <div id="dlg" style="opacity:0">
-  <div class="row"><span>Annual Information Statement (AIS - Form 168) - PDF</span><button>Download</button></div>
+  <div class="row"><span>Annual Information Statement (AIS - Form 168) - PDF</span><button id="dp">Download</button></div>
   <div class="row"><span>Annual Information Statement (AIS - Form 168) - JSON (for AIS Utility)</span>
     <button id="dj">Download</button></div>
 </div>
@@ -124,6 +124,15 @@ if (fySelect) fySelect.onchange = () => {   // the page then shows that year (an
   fyTag = btoa(fySelect.value);
 };
 document.getElementById('open').onclick = () => { opened = true; document.getElementById('dlg').style.opacity = 1; };
+// The AIS PDF downloads straight away (no CAPTCHA). window.AIS_PDF_BROKEN: an HTML error page instead.
+document.getElementById('dp').onclick = () => {
+  if (!opened) return;
+  const bad = window.AIS_PDF_BROKEN === true;
+  const body = bad ? '<html>Service unavailable</html>' : Uint8Array.from(atob(AIS_PDF_B64), (ch) => ch.charCodeAt(0));
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([body], {type: bad ? 'text/html' : 'application/pdf'}));
+  a.download = 'ABCDE1234F_AIS.pdf'; document.body.appendChild(a); a.click();
+};
 document.getElementById('dj').onclick = () => {
   if (!opened) return;
   document.getElementById('cap').style.display = 'block';
@@ -173,17 +182,21 @@ def _blank_pdf_b64():
 
 
 EFILING_HTML = EFILING_HTML.replace("PDF_B64_VALUE", repr(_blank_pdf_b64()))
+AIS_HTML = AIS_HTML.replace("AIS_PDF_B64", repr(_blank_pdf_b64()))
 
 
 def _route(agent, wrong_password=False, efile="e-File", ais_id="AIS", opener="Download AIS/TIS (F.Y. 2026-27)", years=None,
-           tabs=False, tab_label="AIS 💡"):
+           tabs=False, tab_label="AIS 💡", card_html=None, extra_html=""):
     """ais_id / opener: rename the AIS menu link or the dialog button, as a portal redesign would.
     years: give the AIS page a financial-year <select> (the first is the one shown).
-    tabs: put the download and the years on the "AIS 💡" tab, not on Instructions."""
+    tabs: put the download and the years on the "AIS 💡" tab, not on Instructions.
+    card_html: the live statement view instead -- TIS and AIS cards with icon controls, no
+    "Download AIS/TIS" button (the element with id="open" opens the download dialog).
+    extra_html: added to the AIS page as is (e.g. a <script> that changes how it behaves)."""
     efiling = EFILING_HTML % {"wrong": "true" if wrong_password else "false", "ais_id": ais_id, "efile": efile}
     select = ('<label>Financial Year <select id="fy">'
               + "".join(f"<option>{y}</option>" for y in years) + "</select></label>") if years else ""
-    head = f'<button id="open">{opener}</button>\n{select}'
+    head = (card_html if card_html is not None else f'<button id="open">{opener}</button>\n{select}') + extra_html
     if tabs:
         head = TABS_HTML.replace("PANE", head).replace("TAB_LABEL", tab_label)
     ais = AIS_HTML.replace('<button id="open">OPENER_LABEL</button>\nYEAR_SELECT', head)
@@ -236,11 +249,12 @@ def _claude_saw(claude):
     return " ".join(t + " ".join(e.text + " ".join(e.options) for e in els) for _, t, els in claude.calls)
 
 
-def _agent(tmp_path, person=None, navigator=None):
+def _agent(tmp_path, person=None, navigator=None, ais_docs=("json",)):
     # JSON only: these tests are about the route; all three documents are covered by
     # test_filed_returns_all_three_documents_when_configured.
     config = AgentConfig(portal_url=LOGIN_URL, headless=True, media_dir=tmp_path / "media",
-                         screenshot_dir=tmp_path / "screens", stealth=False, return_docs=("json",))
+                         screenshot_dir=tmp_path / "screens", stealth=False, return_docs=("json",),
+                         ais_docs=ais_docs)
     agent = TaxPortalAgent(config, ask_human=person, navigator=navigator)
     agent.start()
     return agent
@@ -342,6 +356,159 @@ def test_claude_finds_a_renamed_download_button_and_captcha_stays_human(tmp_path
     assert [k for k, _ in person.asked] == ["captcha"]        # the CAPTCHA still went to a person
     assert all("captcha" not in (g + t).lower() for g, t, _ in claude.calls)
     assert saved.period == "FY2026-27"                         # read from the page, not the opener
+
+
+# The live statement view: TIS and AIS cards, each with icon controls along the bottom. On the
+# AIS card the download icon is NOT a <button> (a bare clickable element), and a share/upload
+# <button> and an info bulb sit next to it. Here the upload button is placed rightmost, so the
+# agent's first pick does nothing and it must move on to the real download icon.
+def _statement_view(ais_title="Annual Information Statement (AIS - Form 168)", download_tag="span",
+                    top='<button class="dropdownMenuButton">F.Y. 2026-27</button>'):
+    icon = 'style="display:inline-block;width:30px;height:30px;cursor:pointer"'
+    return f"""{top}
+<div class="cards">
+  <div class="card"><div>Taxpayer Information Summary (TIS)</div>
+    <div class="bar"><button {icon} onclick="window.clicked='tis'"><svg width="20" height="20"></svg></button></div></div>
+  <div class="card"><div role="button">{ais_title}
+      <img src="bulb.png" width="12" height="12" onclick="window.clicked='bulb'"></div>
+    <div class="bar"><{download_tag} id="open" {icon}><svg width="20" height="20"></svg></{download_tag}>
+      <button {icon} onclick="window.clicked='share'"><svg width="20" height="20"></svg></button></div></div>
+</div>"""
+
+
+def test_statement_view_tries_the_ais_card_icons_until_one_opens_the_download(tmp_path):
+    person = Person("2CJFN")
+    agent = _agent(tmp_path, person)
+    try:
+        _route(agent, card_html=_statement_view())
+        agent.login(Credentials(PAN, "s3cret-Pass"))
+        saved = agent.fetch_ais()
+    finally:
+        agent.close()
+    clicks = [s["detail"].strip() for s in agent.steps if s["detail"].strip().startswith("clicking <")]
+    assert agent.llm_steps == 0                                   # no LLM needed
+    # The share <button> (rightmost) was tried first and did nothing; the <span> icon worked.
+    assert [c.split(">")[0] for c in clicks] == ["clicking <button", "clicking <span"], clicks
+    assert any("it opened the download dialog" in s["detail"] for s in agent.steps)
+    assert [k for k, _ in person.asked] == ["captcha"]
+    assert saved.period == "FY2026-27"
+
+
+def _year_dropdown(years, leftover="backdrop"):
+    """The live statement view's year picker: a "F.Y. 2026-27" toggle opening a menu of years.
+    Like the live portal, a download leaves something over the page that swallows clicks:
+    leftover="backdrop": a bare backdrop with no close control (only a new AIS tab gets past it);
+    leftover="dialog": the download dialog with its own x button."""
+    items = "".join(f'<li class="dropdown-item" onclick="pickYear(\'{y}\')">F.Y. {y}</li>' for y in years)
+    return f"""<div class="dropdown">
+  <button id="fybtn" class="dropdownMenuButton dropdown-toggle" aria-haspopup="true"
+          onclick="document.getElementById('fymenu').style.display='block'">F.Y. {years[0]}</button>
+  <ul id="fymenu" class="dropdown-menu" style="display:none">{items}</ul></div>
+<script>
+function pickYear(y) {{
+  document.getElementById('fybtn').innerText = 'F.Y. ' + y;
+  document.getElementById('fymenu').style.display = 'none';
+  fyTag = btoa(y);
+}}
+document.addEventListener('keydown', (e) => {{
+  if (e.key === 'Escape') document.getElementById('fymenu').style.display = 'none';
+}});
+document.addEventListener('click', (e) => {{
+  if (e.target && e.target.id === 'proceed') setTimeout(() => {{
+    const b = document.createElement('div');
+    b.style.cssText = 'position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.3)';
+    if ('{leftover}' === 'dialog') {{
+      b.className = 'modal show';
+      b.setAttribute('role', 'dialog');
+      b.innerHTML = '<div class="modal-content" style="background:#fff;width:300px;margin:100px auto;padding:20px">'
+        + 'Download AIS related documents <button class="close">×</button></div>';
+      document.body.appendChild(b);
+      b.querySelector('.close').onclick = () => b.remove();
+    }} else {{
+      b.className = 'modal-backdrop';
+      document.body.appendChild(b);
+    }}
+  }}, 300);
+}});
+</script>"""
+
+
+def test_statement_view_all_years_reopens_ais_when_a_popup_blocks_the_year_dropdown(tmp_path):
+    person = Person("2CJFN", "2CJFN")
+    agent = _agent(tmp_path, person)
+    try:
+        _route(agent, card_html=_statement_view(top=_year_dropdown(["2026-27", "2025-26"])))
+        agent.login(Credentials(PAN, "s3cret-Pass"))
+        result = agent.fetch_ais_all()
+    finally:
+        agent.close()
+    details = [s["detail"] for s in agent.steps]
+    assert result.years == ["2026-27", "2025-26"] and result.failed == [], (result, details[-25:])
+    assert len(person.asked) == 2                                  # one CAPTCHA per year
+    assert agent.llm_steps == 0
+    assert any("the year dropdown is covered by <div.modal-backdrop>" in d for d in details), details[-25:]
+    assert any("opening AIS again from the e-Filing menu" in d for d in details)
+    for fy in result.years:
+        assert len(list((tmp_path / "media" / PAN / f"FY{fy}").glob("AIS_*.json"))) == 1
+
+
+def test_statement_view_all_years_closes_the_leftover_download_dialog(tmp_path):
+    person = Person("2CJFN", "2CJFN")
+    agent = _agent(tmp_path, person)
+    try:
+        _route(agent, card_html=_statement_view(top=_year_dropdown(["2026-27", "2025-26"], leftover="dialog")))
+        agent.login(Credentials(PAN, "s3cret-Pass"))
+        result = agent.fetch_ais_all()
+    finally:
+        agent.close()
+    details = [s["detail"] for s in agent.steps]
+    assert result.years == ["2026-27", "2025-26"] and result.failed == [], (result, details[-25:])
+    assert agent.llm_steps == 0
+    # Escape or the popup's own x cleared it; no need to open AIS again.
+    assert not any("opening AIS again" in d for d in details), details[-25:]
+
+
+def test_ais_json_and_pdf_both_saved_from_the_same_dialog(tmp_path):
+    person = Person("2CJFN")
+    agent = _agent(tmp_path, person, ais_docs=("json", "pdf"))
+    try:
+        _route(agent, years=["2026-27"])
+        agent.login(Credentials(PAN, "s3cret-Pass"))
+        result = agent.fetch_ais_all()
+    finally:
+        agent.close()
+    assert result.years == ["2026-27"] and result.failed == [], result.failed
+    assert [f.kind for f in result.files] == ["ais", "ais_pdf"]
+    folder = tmp_path / "media" / PAN / "FY2026-27"
+    assert len(list(folder.glob("AIS_*.json"))) == 1 and len(list(folder.glob("AIS_*.pdf"))) == 1
+    assert [k for k, _ in person.asked] == ["captcha"]                 # only the JSON asks for a CAPTCHA
+    assert any("the download dialog is still open" in s["detail"] for s in agent.steps)   # PDF: no reopening
+
+
+def test_ais_pdf_that_fails_its_check_keeps_the_json(tmp_path):
+    agent = _agent(tmp_path, Person("2CJFN"), ais_docs=("json", "pdf"))
+    try:
+        _route(agent, years=["2026-27"], extra_html="<script>window.AIS_PDF_BROKEN = true</script>")
+        agent.login(Credentials(PAN, "s3cret-Pass"))
+        result = agent.fetch_ais_all()
+    finally:
+        agent.close()
+    assert result.years == ["2026-27"]
+    assert [f.kind for f in result.files] == ["ais"]                   # the JSON is kept
+    assert result.failed == ["FY 2026-27 PDF: file_check_failed"]
+
+
+def test_statement_view_older_year_card_without_form_number(tmp_path):
+    person = Person("2CJFN")
+    agent = _agent(tmp_path, person)
+    try:
+        _route(agent, card_html=_statement_view("Annual Information Statement (AIS)", download_tag="a"))
+        agent.login(Credentials(PAN, "s3cret-Pass"))
+        saved = agent.fetch_ais()
+    finally:
+        agent.close()
+    assert agent.llm_steps == 0
+    assert saved.period == "FY2026-27"
 
 
 def test_when_claude_cannot_help_the_fixed_error_stops_the_run(tmp_path):

@@ -34,7 +34,7 @@ STAGE_FOR_STEP = {
     "download": FetchRun.Stage.DOWNLOADING,
     "check": FetchRun.Stage.CHECKING, "saved": FetchRun.Stage.CHECKING,
 }
-FILE_KIND = {"ais": FetchedFile.Kind.AIS, "itr_form": FetchedFile.Kind.ITR_FORM,
+FILE_KIND = {"ais": FetchedFile.Kind.AIS, "ais_pdf": FetchedFile.Kind.AIS_PDF, "itr_form": FetchedFile.Kind.ITR_FORM,
              "itr_receipt": FetchedFile.Kind.ITR_RECEIPT, "itr_json": FetchedFile.Kind.ITR_JSON}
 # A failed login is never retried automatically (plan: section 8).
 BLOCKING_CODES = {"wrong_password", "account_locked", "unknown_pan"}

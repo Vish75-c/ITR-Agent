@@ -25,7 +25,7 @@ from playwright.sync_api import TimeoutError as PlaywrightTimeout
 from playwright.sync_api import sync_playwright
 
 from . import checks, real_portal, storage
-from .checks import (CheckFailed, check_ais_download, check_ais_json, check_return_download, check_return_json,
+from .checks import (CheckFailed, check_ais_download, check_ais_json, check_ais_pdf, check_return_download, check_return_json,
                      check_return_pdf)
 from .config import AgentConfig
 from .errors import AgentStopped
@@ -131,6 +131,8 @@ class SavedFile:
     seconds: float
     unchanged: bool = False          # True: identical to a version already saved, nothing written
     details: dict = field(default_factory=dict)
+    companions: list = field(default_factory=list)   # the same year's other files (the AIS PDF)
+    notes: list = field(default_factory=list)        # "FY 2025-26 PDF: download_missing"
 
 
 @dataclass
@@ -508,6 +510,16 @@ class TaxPortalAgent:
             self._navigate("ais", goal="Reach the Annual Information Statement (AIS) page.",
                            known={"dashboard": "#nav-ais"})
 
+    def _reopen_ais_real(self):
+        """Close the AIS tab and open AIS again from the e-Filing menu (a new tab)."""
+        old, self._ais_tab = self._ais_tab, None
+        if old is not None and not old.is_closed():
+            try:
+                old.close()
+            except PlaywrightError:
+                pass
+        return self._open_ais_real()
+
     def _open_ais_real(self):
         """Live portal: e-Filing menu -> AIS, which opens ais.insight.gov.in in a new tab."""
         if self._ais_tab is not None and not self._ais_tab.is_closed():
@@ -555,7 +567,17 @@ class TaxPortalAgent:
                     raise self._stop("fy_not_available",
                                      f"FY {fy} is not offered; the portal has {picker['years']}.")
                 if not real_portal.select_fy(tab, picker, fy, page_log):
-                    raise self._stop("fy_not_available", f"Could not switch the AIS page to FY {fy}.")
+                    # The previous year's download popup can stay over the page and block the
+                    # dropdown. (A reload does not help: the AIS site then drops back to e-Filing.)
+                    # Open AIS again from the e-Filing menu in a fresh tab -- the route that
+                    # worked for the first year -- and switch the year there, once.
+                    page_log(f"  switching to FY {fy} failed; opening AIS again from the e-Filing menu")
+                    tab = self._reopen_ais_real()
+                    real_portal.open_ais_statement(tab, page_log)
+                    if not real_portal.select_fy(tab, picker, fy, page_log):
+                        page_log("Details for fixing this:\n" + real_portal.fy_diagnostics(tab)
+                                 + "\n" + real_portal.nav_diagnostics(tab))
+                        raise self._stop("fy_not_available", f"Could not switch the AIS page to FY {fy}.")
                 shown = real_portal.current_fy(tab) or fy
             fy = shown or fy
             if not fy:
@@ -564,22 +586,51 @@ class TaxPortalAgent:
                                  "(no 'F.Y.' on the Instructions page or the AIS tab).")
             self._record("select_fy", "ok", f"AIS page shows FY {fy}")
 
-        with self._step("download", f"Download AIS (JSON) for FY {fy}"):
-            download = self._portal_call("download", real_portal.download_ais, tab, "JSON", fy=fy,
-                                         ask_captcha=self._ask_captcha if (self.ask_human or self._auto_captcha()) else None,
-                                         captcha_tries=self.config.max_human_captcha_tries,
-                                         assist=self._llm_assist)
+        def fetch_doc(doc, started):
+            fmt = doc.upper()
+            with self._step("download", f"Download AIS ({fmt}) for FY {fy}"):
+                download = self._portal_call(
+                    "download", real_portal.download_ais, tab, fmt, fy=fy,
+                    ask_captcha=self._ask_captcha if (self.ask_human or self._auto_captcha()) else None,
+                    captcha_tries=self.config.max_human_captcha_tries, assist=self._llm_assist)
+            with self._step("check", "Check the AIS file" if doc == "json" else f"Check the AIS {fmt}"):
+                if doc == "json":
+                    saved, data = self._check_and_store(
+                        download, kind="ais", period=f"FY{fy}",
+                        check=lambda f: check_ais_download(f, pan, fy),
+                        final_path=storage.ais_path(self.config.media_dir, pan, fy),
+                        family_glob="AIS_*.json", t0=started)
+                    saved.details = {"assessment_year": data.get("assessment_year"), "totals": data.get("totals"),
+                                     "encrypted": bool(data.get("encrypted"))}
+                else:
+                    saved, data = self._check_and_store(
+                        download, kind="ais_pdf", period=f"FY{fy}",
+                        check=lambda f: check_ais_pdf(f, pan),
+                        final_path=storage.ais_path(self.config.media_dir, pan, fy, ext="pdf"),
+                        family_glob="AIS_*.pdf", t0=started)
+                    saved.details = {"encrypted": bool(data.get("encrypted")), "pages": data.get("pages")}
+            return saved
 
-        with self._step("check", "Check the AIS file"):
-            saved, data = self._check_and_store(
-                download, kind="ais", period=f"FY{fy}",
-                check=lambda f: check_ais_download(f, pan, fy),
-                final_path=storage.ais_path(self.config.media_dir, pan, fy),
-                family_glob="AIS_*.json", t0=t0)
+        saved = self._fetch_ais_docs(fetch_doc, fy, t0)
         real_portal.close_dialog(tab)
-        saved.details = {"assessment_year": data.get("assessment_year"), "totals": data.get("totals"),
-                         "encrypted": bool(data.get("encrypted"))}
         return saved
+
+    def _fetch_ais_docs(self, fetch_doc, fy, t0):
+        """Each AIS file of config.ais_docs for one year (the download dialog offers them side by
+        side). The first is the year's main file: it fails the year. A later one (the PDF after
+        the JSON) failing on its own is noted on the main file and the run carries on."""
+        docs = self.config.ais_docs or ("json",)
+        main = fetch_doc(docs[0], t0)
+        for doc in docs[1:]:
+            try:
+                main.companions.append(fetch_doc(doc, time.monotonic()))
+            except AgentStopped as e:
+                if e.code not in YEAR_ONLY_STOPS:
+                    raise
+                main.notes.append(f"FY {fy} {doc.upper()}: {e.code}")
+                self._record("download", "ok", f"The AIS {doc.upper()} for FY {fy} was not fetched ({e.code}); "
+                                               f"the {docs[0].upper()} is saved.")
+        return main
 
     def fetch_ais_all(self, fy=None, on_saved=None):
         """AIS for every financial year the portal offers (newest first), or only `fy`.
@@ -604,14 +655,18 @@ class TaxPortalAgent:
                 last_stop = e
                 result.failed.append(f"FY {y or '?'}: {e.code}")
                 continue
-            result.files.append(saved)
             result.years.append(saved.period[2:])
-            if on_saved:
-                on_saved(saved)
+            result.failed.extend(saved.notes)
+            for one in (saved, *saved.companions):
+                result.files.append(one)
+                if on_saved:
+                    on_saved(one)
         if not result.files and last_stop is not None:
             raise last_stop
-        self._record("done", "done", f"AIS: {len(result.files)} years ({len(result.new_files)} new, "
-                     f"{len(result.files) - len(result.new_files)} unchanged)"
+        n_files = len(result.files)
+        self._record("done", "done", f"AIS: {len(result.years)} years"
+                     + (f", {n_files} files" if n_files != len(result.years) else "")
+                     + f" ({len(result.new_files)} new, {n_files - len(result.new_files)} unchanged)"
                      + (f"; not fetched: {', '.join(result.failed)}" if result.failed else ""))
         return result
 
@@ -678,17 +733,28 @@ class TaxPortalAgent:
             page.wait_for_function("fy => document.querySelector('#ais-download-panel')?.innerText.includes('FY ' + fy)"
                                    " && !!document.querySelector('#ais-totals')", arg=fy)
 
-        with self._step("download", "Download AIS (JSON)"):
-            download = self._trigger_download(["#ais-download", "#ais-download-json"], "the AIS download")
+        def fetch_doc(doc, started):
+            fmt = doc.upper()
+            with self._step("download", f"Download AIS ({fmt})"):
+                download = self._trigger_download(["#ais-download", f"#ais-download-{doc}"], f"the AIS {fmt} download")
+            with self._step("check", "Check the AIS file" if doc == "json" else f"Check the AIS {fmt}"):
+                if doc == "json":
+                    saved, data = self._check_and_store(
+                        download, kind="ais", period=f"FY{fy}",
+                        check=lambda f: check_ais_json(f, pan, fy),
+                        final_path=storage.ais_path(self.config.media_dir, pan, fy),
+                        family_glob="AIS_*.json", t0=started)
+                    saved.details = {"assessment_year": data.get("assessment_year"), "totals": data.get("totals")}
+                else:
+                    saved, data = self._check_and_store(
+                        download, kind="ais_pdf", period=f"FY{fy}",
+                        check=lambda f: check_ais_pdf(f, pan),
+                        final_path=storage.ais_path(self.config.media_dir, pan, fy, ext="pdf"),
+                        family_glob="AIS_*.pdf", t0=started)
+                    saved.details = {"encrypted": bool(data.get("encrypted")), "pages": data.get("pages")}
+            return saved
 
-        with self._step("check", "Check the AIS file"):
-            saved, data = self._check_and_store(
-                download, kind="ais", period=f"FY{fy}",
-                check=lambda f: check_ais_json(f, pan, fy),
-                final_path=storage.ais_path(self.config.media_dir, pan, fy),
-                family_glob="AIS_*.json", t0=t0)
-        saved.details = {"assessment_year": data.get("assessment_year"), "totals": data.get("totals")}
-        return saved
+        return self._fetch_ais_docs(fetch_doc, fy, t0)
 
     def open_filed_returns(self):
         """e-File -> Income Tax Returns -> View Filed Returns, from any logged-in page."""

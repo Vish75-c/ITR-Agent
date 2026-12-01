@@ -56,6 +56,13 @@ class AgentConfig:
     # PDF), json (the ITR data). Default: all three. TAX_FETCH_RETURN_DOCS=json for the JSON only.
     return_docs: tuple = field(default_factory=lambda: tuple(
         d.strip().lower() for d in os.environ.get("TAX_FETCH_RETURN_DOCS", "form,receipt,json").split(",") if d.strip()))
+    # Which AIS files to fetch for each financial year, in this order: json (the AIS Utility
+    # file) and/or pdf (the printable statement). The first is the year's main file: if it
+    # fails the year counts as not fetched; a later one failing is only noted.
+    # Default: both. TAX_FETCH_AIS_DOCS=json for the JSON only.
+    ais_docs: tuple = field(default_factory=lambda: tuple(
+        d.strip().lower() for d in os.environ.get("TAX_FETCH_AIS_DOCS", "json,pdf").split(",")
+        if d.strip().lower() in ("json", "pdf")) or ("json",))
     # Skip a filed return's document when it is already saved and looks complete (a filing's
     # Form / Receipt / JSON never change once it has an acknowledgement number). 0 = always download.
     skip_saved_returns: bool = field(default_factory=lambda: _env_bool("TAX_FETCH_SKIP_SAVED_RETURNS", True))

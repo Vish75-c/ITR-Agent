@@ -39,10 +39,11 @@ def _private_dir(path, root):
     return path
 
 
-def ais_path(media_dir, pan, fy, when=None):
+def ais_path(media_dir, pan, fy, when=None, ext="json"):
+    """media/<PAN>/FY<fy>/AIS_<time>.json (or .pdf: the printable AIS, next to the JSON)."""
     when = when or datetime.now()
     folder = Path(media_dir) / pan / f"FY{fy}"
-    return folder / f"AIS_{when:%Y%m%dT%H%M%S}.json"
+    return folder / f"AIS_{when:%Y%m%dT%H%M%S}.{ext}"
 
 
 def store(tmp_file, final_path, media_dir):

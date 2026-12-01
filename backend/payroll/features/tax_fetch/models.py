@@ -213,6 +213,7 @@ class FiledReturn(models.Model):
 class FetchedFile(models.Model):
     class Kind(models.TextChoices):
         AIS = "ais", "AIS (JSON)"
+        AIS_PDF = "ais_pdf", "AIS (PDF)"
         ITR_FORM = "itr_form", "Filed ITR (PDF)"
         ITR_RECEIPT = "itr_receipt", "ITR-V receipt (PDF)"
         ITR_JSON = "itr_json", "Filed return data (JSON)"

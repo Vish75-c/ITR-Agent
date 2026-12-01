@@ -168,6 +168,7 @@ def test_api_file_download_is_logged_and_confined(api, settings):
 # --------------------------------------------------------------- the worker
 
 def run_worker_once(navigator=None, **overrides):
+    overrides.setdefault("ais_docs", ("json",))   # the AIS PDF has its own tests
     ex = RunExecutor(navigator_factory=lambda: navigator, config_overrides=overrides, human_poll_seconds=0.3)
     try:
         return ex.claim_and_execute("test-worker")
@@ -196,6 +197,21 @@ def test_worker_ais_run(pace):
     assert steps[0] == "start" and "captcha" in steps and "check" in steps
     c.refresh_from_db()
     assert c.last_fetched_at is not None
+
+
+@needs_portal
+@pytest.mark.django_db(transaction=True)
+def test_worker_ais_run_records_json_and_pdf(pace):
+    c = customer()
+    run = services.request_run(c, "ais", fy="2024-25")
+    run_worker_once(ais_docs=("json", "pdf"))
+    run.refresh_from_db()
+    assert run.status == "done", run.error_message
+    files = {f.kind: f for f in FetchedFile.objects.filter(customer=c)}
+    assert sorted(files) == ["ais", "ais_pdf"]
+    assert files["ais_pdf"].period == "FY2024-25" and files["ais_pdf"].path.endswith(".pdf")
+    assert os.path.exists(files["ais_pdf"].absolute_path)
+    assert run.summary["years"] == ["2024-25"] and run.summary["files"] == 2 and run.summary["failed"] == []
 
 
 @needs_portal

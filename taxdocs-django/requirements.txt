@@ -1,5 +1,0 @@
-Django>=5.1,<6
-playwright>=1.47
-pikepdf>=9
-pyzipper>=0.3.6
-cryptography>=42

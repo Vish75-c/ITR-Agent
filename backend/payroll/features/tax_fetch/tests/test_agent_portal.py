@@ -52,6 +52,7 @@ class ScriptedNavigator:
 
 def run(pan, password=PASSWORD, navigator=None, tmp_path=None, **cfg):
     cfg.setdefault("navigation", "fixed")
+    cfg.setdefault("ais_docs", ("json",))      # the AIS PDF has its own test
     config = AgentConfig(portal_url=PORTAL, screenshot_dir=tmp_path, **cfg)
     with TaxPortalAgent(config, navigator=navigator) as agent:
         agent.login(Credentials(pan, password))
@@ -121,7 +122,7 @@ def test_unknown_pan(tmp_path):
 
 def test_page_rerender_during_llm_call(tmp_path):
     """The page re-rendered while Claude was thinking: the agent must find the button again."""
-    config = AgentConfig(portal_url=PORTAL, screenshot_dir=tmp_path, navigation="fixed")
+    config = AgentConfig(portal_url=PORTAL, screenshot_dir=tmp_path, navigation="fixed", ais_docs=("json",))
     holder = {}
 
     class RerenderingNavigator(ScriptedNavigator):
@@ -144,6 +145,7 @@ import json as _json
 
 def fetch(pan, tmp_path, fy=None, navigator=None, ask_human=None, **cfg):
     cfg.setdefault("navigation", "fixed")
+    cfg.setdefault("ais_docs", ("json",))      # the AIS PDF has its own test
     config = AgentConfig(portal_url=PORTAL, screenshot_dir=tmp_path / "screens", media_dir=tmp_path / "media", **cfg)
     with TaxPortalAgent(config, navigator=navigator, ask_human=ask_human) as agent:
         agent.login(Credentials(pan, PASSWORD))
@@ -159,6 +161,16 @@ def test_fetch_ais_test_mode(tmp_path):
     assert saved.size == os.path.getsize(saved.path) and len(saved.sha256) == 64
     done = [s["step"] for s in agent.steps if s["status"] == "done"]
     assert done == ["start", "login", "open_ais", "select_fy", "captcha", "download", "saved", "check"]
+
+
+def test_fetch_ais_json_and_pdf(tmp_path):
+    agent, saved = fetch("ABCDE1234F", tmp_path, fy="2024-25", ais_docs=("json", "pdf"))
+    folder = tmp_path / "media" / "ABCDE1234F" / "FY2024-25"
+    assert saved.kind == "ais" and saved.path.endswith(".json")
+    assert [c.kind for c in saved.companions] == ["ais_pdf"] and saved.notes == []
+    pdf = saved.companions[0]
+    assert pdf.path.startswith(str(folder)) and pdf.path.endswith(".pdf") and pdf.period == "FY2024-25"
+    assert open(pdf.path, "rb").read(5) == b"%PDF-"
 
 
 def test_fetch_ais_after_notice_popup(tmp_path):
@@ -207,7 +219,7 @@ def fetch_returns(pan, tmp_path, years=3, navigator=None, media=None, navigation
     """docs: all three (also the default). skip_saved=False always downloads, even when a copy is saved."""
     media = media or tmp_path / "media"
     config = AgentConfig(portal_url=PORTAL, screenshot_dir=tmp_path / "screens", media_dir=media,
-                         navigation=navigation, return_docs=docs, skip_saved_returns=skip_saved)
+                         navigation=navigation, return_docs=docs, skip_saved_returns=skip_saved, ais_docs=("json",))
     with TaxPortalAgent(config, navigator=navigator) as agent:
         agent.login(Credentials(pan, PASSWORD))
         return agent, agent.fetch_filed_returns(years)
@@ -293,7 +305,8 @@ def test_llm_navigation_ais_every_move_chosen(tmp_path):
 def test_llm_navigation_filed_returns_through_hover_menus(tmp_path):
     """From the AIS page there is no shortcut: the LLM must open e-File, then Income Tax Returns."""
     nav = RuleNavigator()
-    config = AgentConfig(portal_url=PORTAL, screenshot_dir=tmp_path, media_dir=tmp_path / "media", navigation="llm")
+    config = AgentConfig(portal_url=PORTAL, screenshot_dir=tmp_path, media_dir=tmp_path / "media", navigation="llm",
+                         ais_docs=("json",))
     with TaxPortalAgent(config, navigator=nav) as agent:
         agent.login(Credentials("ABCDE1234F", PASSWORD))
         agent.open_ais()

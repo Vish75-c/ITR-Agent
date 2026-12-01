@@ -131,6 +131,13 @@ def check_return_download(path, pan, ack_no, doc):
     return {"pages": len(reader.pages), "ack_found": bool(ack_no and ack_no in text)}
 
 
+def check_ais_pdf(path, pan):
+    """The printable AIS. Must be a real PDF with pages. The live portal locks it with a
+    password (PAN in lower case + date of birth); a locked one cannot be read, so it is
+    accepted as {"encrypted": True}. An unlocked one must mention the PAN."""
+    return check_return_download(path, pan, None, "pdf")
+
+
 def name_from_itr_json(path, pan):
     """The assessee's name in a filed ITR JSON ("FIRST MIDDLE SURNAME"), or "".
 

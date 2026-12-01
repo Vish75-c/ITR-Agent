@@ -149,6 +149,14 @@
 .ais-total dd { font-size: clamp(1.15rem, 2.1vw, 1.8rem); overflow-wrap: anywhere; }
 .ais-total-emphasis { background: var(--green-soft); border-color: #d3e3cf; }
 .statement-table { min-width: 400px; }
+.ais-years-table { min-width: 640px; }
+.ais-years-table .ais-col-file { width: 1%; white-space: nowrap; }
+.ais-doc-buttons { justify-content: flex-end; flex-wrap: nowrap; }
+.ais-open-note p + p { margin-top: .45rem; }
+.ais-year { scroll-margin-top: 1rem; }
+.ais-year + .ais-year { padding-top: 1.1rem; border-top: 1px solid var(--line); }
+.ais-year-heading { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: .3rem 1rem; }
+.ais-year-heading span { overflow-wrap: anywhere; }
 .returns-table { min-width: 815px; }
 .return-note { margin-top: .38rem; font-size: .75rem; }
 .versions { background: var(--green-soft); border-radius: 4px; padding: .05rem .26rem; color: var(--primary); font-weight: 700; }
@@ -280,6 +288,21 @@
 
   .mobile-table td { display: block; padding: 0; border: 0; min-width: 0; }
   .mobile-table .mobile-cell-label { display: block; color: var(--muted); font-size: .78rem; }
+
+  .ais-years-table tr { grid-template-areas: "year state" "fetched fetched" "size size" "file file"; }
+  .ais-years-table .ais-doc-buttons { justify-content: flex-start; margin-top: .2rem; }
+  .ais-col-year { grid-area: year; }
+  .ais-col-state { grid-area: state; }
+  .ais-col-fetched { grid-area: fetched; }
+  .ais-col-size { grid-area: size; }
+  .ais-years-table .ais-col-file { grid-area: file; width: auto; }
+  .ais-years-table :is(.ais-col-fetched, .ais-col-size) {
+    display: grid;
+    grid-template-columns: 5.5rem minmax(0, 1fr);
+    column-gap: .45rem;
+    align-items: baseline;
+    text-align: left;
+  }
 
   .returns-table tr { grid-template-areas: "year status" "form form" "date date" "ack ack" "files files"; }
   .return-year { grid-area: year; }
