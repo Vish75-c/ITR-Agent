@@ -1,0 +1,22 @@
+{% extends 'downloader/base.html' %}
+{% block title %}{% if instance %}Edit{% else %}Add{% endif %} assessee{% endblock %}
+{% block content %}
+<section class="card">
+  <h2>{% if instance %}Edit {{ instance }}{% else %}Add assessee{% endif %}</h2>
+  <form method="post">
+    {% csrf_token %}
+    {{ form.non_field_errors }}
+    {% for field in form %}
+      <label for="{{ field.id_for_label }}">{{ field.label }}</label>
+      {{ field }}
+      {% if field.help_text %}<span class="helptext">{{ field.help_text }}</span>{% endif %}
+      {{ field.errors }}
+    {% endfor %}
+    <p class="muted" style="margin-top:16px">The password is stored encrypted, only on this Mac.</p>
+    <div class="row-actions" style="justify-content:flex-start">
+      <button class="btn primary" type="submit">Save</button>
+      <a class="btn" href="{% url 'index' %}">Cancel</a>
+    </div>
+  </form>
+</section>
+{% endblock %}

@@ -1,0 +1,1088 @@
+{
+  "_note": "Fictional test data for TaxDesk (mock). Not real taxpayers.",
+  "taxpayers": [
+    {
+      "pan": "ABCDE1234F",
+      "name": "Aarav Sharma",
+      "dob": "1990-04-12",
+      "email": "aarav.sharma@example.com",
+      "mobile": "9800000001",
+      "password": "Test@1234",
+      "secure_message": "Blue lotus by the lake",
+      "otp_enabled": false,
+      "show_notice": false,
+      "ais": {
+        "2023-24": {
+          "pan": "ABCDE1234F",
+          "name": "Aarav Sharma",
+          "financial_year": "2023-24",
+          "assessment_year": "2024-25",
+          "generated_on": "2024-06-15",
+          "salary": [
+            {
+              "employer_tan": "HYDS04567H",
+              "employer_name": "Quartz Analytics LLP",
+              "gross_salary": 1835000,
+              "tds": 226720
+            }
+          ],
+          "interest": [
+            {
+              "bank": "Sunrise Bank",
+              "account_type": "Fixed Deposit",
+              "amount": 23093,
+              "tds": 0
+            }
+          ],
+          "dividends": [
+            {
+              "company": "Saffron Textiles Ltd",
+              "amount": 22028,
+              "tds": 2202
+            },
+            {
+              "company": "Vertex Pharma Ltd",
+              "amount": 11153,
+              "tds": 1115
+            }
+          ],
+          "totals": {
+            "salary": 1835000,
+            "interest": 23093,
+            "dividends": 33181,
+            "tds": 230037
+          }
+        },
+        "2024-25": {
+          "pan": "ABCDE1234F",
+          "name": "Aarav Sharma",
+          "financial_year": "2024-25",
+          "assessment_year": "2025-26",
+          "generated_on": "2025-06-15",
+          "salary": [
+            {
+              "employer_tan": "HYDS04567H",
+              "employer_name": "Quartz Analytics LLP",
+              "gross_salary": 1923000,
+              "tds": 254176
+            }
+          ],
+          "interest": [
+            {
+              "bank": "Coastal Co-operative Bank",
+              "account_type": "Savings",
+              "amount": 55663,
+              "tds": 5566
+            },
+            {
+              "bank": "Metro Finance Bank",
+              "account_type": "Fixed Deposit",
+              "amount": 39122,
+              "tds": 0
+            }
+          ],
+          "dividends": [
+            {
+              "company": "Vertex Pharma Ltd",
+              "amount": 13667,
+              "tds": 1366
+            }
+          ],
+          "totals": {
+            "salary": 1923000,
+            "interest": 94785,
+            "dividends": 13667,
+            "tds": 261108
+          }
+        },
+        "2025-26": {
+          "pan": "ABCDE1234F",
+          "name": "Aarav Sharma",
+          "financial_year": "2025-26",
+          "assessment_year": "2026-27",
+          "generated_on": "2026-06-15",
+          "salary": [
+            {
+              "employer_tan": "HYDS04567H",
+              "employer_name": "Quartz Analytics LLP",
+              "gross_salary": 2031000,
+              "tds": 287872
+            }
+          ],
+          "interest": [
+            {
+              "bank": "Coastal Co-operative Bank",
+              "account_type": "Savings",
+              "amount": 50659,
+              "tds": 5065
+            }
+          ],
+          "dividends": [
+            {
+              "company": "Lakeside Cement Ltd",
+              "amount": 9893,
+              "tds": 989
+            }
+          ],
+          "totals": {
+            "salary": 2031000,
+            "interest": 50659,
+            "dividends": 9893,
+            "tds": 293926
+          }
+        }
+      },
+      "filed_returns": [
+        {
+          "pan": "ABCDE1234F",
+          "assessment_year": "2026-27",
+          "itr_form": "ITR-2",
+          "filing_type": "Original",
+          "filing_date": "2026-07-15",
+          "ack_no": "249603079412713",
+          "status": "Successfully e-Verified",
+          "gross_total_income": 2016552,
+          "total_tax_liability": 306764,
+          "taxes_paid": 293926,
+          "refund": 0,
+          "tax_payable": 12838
+        },
+        {
+          "pan": "ABCDE1234F",
+          "assessment_year": "2025-26",
+          "itr_form": "ITR-2",
+          "filing_type": "Original",
+          "filing_date": "2025-07-05",
+          "ack_no": "616754045645063",
+          "status": "ITR Processed - Refund Issued",
+          "gross_total_income": 1956452,
+          "total_tax_liability": 288013,
+          "taxes_paid": 261108,
+          "refund": 0,
+          "tax_payable": 26905
+        },
+        {
+          "pan": "ABCDE1234F",
+          "assessment_year": "2024-25",
+          "itr_form": "ITR-2",
+          "filing_type": "Original",
+          "filing_date": "2024-07-13",
+          "ack_no": "568903211062428",
+          "status": "ITR Processed - Refund Issued",
+          "gross_total_income": 1816274,
+          "total_tax_liability": 244277,
+          "taxes_paid": 230037,
+          "refund": 0,
+          "tax_payable": 14240
+        }
+      ]
+    },
+    {
+      "pan": "BCDPM5678L",
+      "name": "Priya Menon",
+      "dob": "1988-09-03",
+      "email": "priya.menon@example.com",
+      "mobile": "9800000002",
+      "password": "Test@1234",
+      "secure_message": "Monsoon tea at five",
+      "otp_enabled": false,
+      "show_notice": true,
+      "ais": {
+        "2023-24": {
+          "pan": "BCDPM5678L",
+          "name": "Priya Menon",
+          "financial_year": "2023-24",
+          "assessment_year": "2024-25",
+          "generated_on": "2024-06-15",
+          "salary": [
+            {
+              "employer_tan": "MUMQ05678F",
+              "employer_name": "Harbourline Logistics Ltd",
+              "gross_salary": 1240000,
+              "tds": 77740
+            }
+          ],
+          "interest": [
+            {
+              "bank": "Unity Savings Bank",
+              "account_type": "Fixed Deposit",
+              "amount": 54627,
+              "tds": 5462
+            },
+            {
+              "bank": "Metro Finance Bank",
+              "account_type": "Fixed Deposit",
+              "amount": 30395,
+              "tds": 0
+            }
+          ],
+          "dividends": [
+            {
+              "company": "Orion Power Ltd",
+              "amount": 15834,
+              "tds": 1583
+            }
+          ],
+          "totals": {
+            "salary": 1240000,
+            "interest": 85022,
+            "dividends": 15834,
+            "tds": 84785
+          }
+        },
+        "2024-25": {
+          "pan": "BCDPM5678L",
+          "name": "Priya Menon",
+          "financial_year": "2024-25",
+          "assessment_year": "2025-26",
+          "generated_on": "2025-06-15",
+          "salary": [
+            {
+              "employer_tan": "MUMQ05678F",
+              "employer_name": "Harbourline Logistics Ltd",
+              "gross_salary": 1359000,
+              "tds": 100672
+            }
+          ],
+          "interest": [
+            {
+              "bank": "Unity Savings Bank",
+              "account_type": "Savings",
+              "amount": 12914,
+              "tds": 0
+            }
+          ],
+          "dividends": [
+            {
+              "company": "Saffron Textiles Ltd",
+              "amount": 19732,
+              "tds": 1973
+            },
+            {
+              "company": "Vertex Pharma Ltd",
+              "amount": 4249,
+              "tds": 0
+            }
+          ],
+          "totals": {
+            "salary": 1359000,
+            "interest": 12914,
+            "dividends": 23981,
+            "tds": 102645
+          }
+        },
+        "2025-26": {
+          "pan": "BCDPM5678L",
+          "name": "Priya Menon",
+          "financial_year": "2025-26",
+          "assessment_year": "2026-27",
+          "generated_on": "2026-06-15",
+          "salary": [
+            {
+              "employer_tan": "MUMQ05678F",
+              "employer_name": "Harbourline Logistics Ltd",
+              "gross_salary": 1459000,
+              "tds": 121472
+            }
+          ],
+          "interest": [
+            {
+              "bank": "Unity Savings Bank",
+              "account_type": "Fixed Deposit",
+              "amount": 35122,
+              "tds": 0
+            },
+            {
+              "bank": "Sunrise Bank",
+              "account_type": "Fixed Deposit",
+              "amount": 41329,
+              "tds": 4132
+            }
+          ],
+          "dividends": [
+            {
+              "company": "Orion Power Ltd",
+              "amount": 10211,
+              "tds": 1021
+            }
+          ],
+          "totals": {
+            "salary": 1459000,
+            "interest": 76451,
+            "dividends": 10211,
+            "tds": 126625
+          }
+        }
+      },
+      "filed_returns": [
+        {
+          "pan": "BCDPM5678L",
+          "assessment_year": "2026-27",
+          "itr_form": "ITR-2",
+          "filing_type": "Original",
+          "filing_date": "2026-07-10",
+          "ack_no": "338419413257017",
+          "status": "Successfully e-Verified",
+          "gross_total_income": 1470662,
+          "total_tax_liability": 139498,
+          "taxes_paid": 126625,
+          "refund": 0,
+          "tax_payable": 12873
+        },
+        {
+          "pan": "BCDPM5678L",
+          "assessment_year": "2025-26",
+          "itr_form": "ITR-2",
+          "filing_type": "Original",
+          "filing_date": "2025-07-21",
+          "ack_no": "783048877973696",
+          "status": "ITR Processed - Refund Issued",
+          "gross_total_income": 1320895,
+          "total_tax_liability": 108346,
+          "taxes_paid": 102645,
+          "refund": 0,
+          "tax_payable": 5701
+        },
+        {
+          "pan": "BCDPM5678L",
+          "assessment_year": "2024-25",
+          "itr_form": "ITR-2",
+          "filing_type": "Original",
+          "filing_date": "2024-07-13",
+          "ack_no": "474676524843993",
+          "status": "ITR Processed - Refund Issued",
+          "gross_total_income": 1265856,
+          "total_tax_liability": 96898,
+          "taxes_paid": 84785,
+          "refund": 0,
+          "tax_payable": 12113
+        }
+      ]
+    },
+    {
+      "pan": "CDEPK9012M",
+      "name": "Rohan Kapoor",
+      "dob": "1993-01-27",
+      "email": "rohan.kapoor@example.com",
+      "mobile": "9800000003",
+      "password": "Test@1234",
+      "secure_message": "Red kite over the hills",
+      "otp_enabled": true,
+      "show_notice": false,
+      "ais": {
+        "2023-24": {
+          "pan": "CDEPK9012M",
+          "name": "Rohan Kapoor",
+          "financial_year": "2023-24",
+          "assessment_year": "2024-25",
+          "generated_on": "2024-06-15",
+          "salary": [
+            {
+              "employer_tan": "PNEA08901J",
+              "employer_name": "Riverbend Engineering Ltd",
+              "gross_salary": 2280000,
+              "tds": 365560
+            }
+          ],
+          "interest": [
+            {
+              "bank": "Unity Savings Bank",
+              "account_type": "Savings",
+              "amount": 22827,
+              "tds": 0
+            }
+          ],
+          "dividends": [
+            {
+              "company": "Saffron Textiles Ltd",
+              "amount": 16103,
+              "tds": 1610
+            }
+          ],
+          "totals": {
+            "salary": 2280000,
+            "interest": 22827,
+            "dividends": 16103,
+            "tds": 367170
+          }
+        },
+        "2024-25": {
+          "pan": "CDEPK9012M",
+          "name": "Rohan Kapoor",
+          "financial_year": "2024-25",
+          "assessment_year": "2025-26",
+          "generated_on": "2025-06-15",
+          "salary": [
+            {
+              "employer_tan": "PNEA08901J",
+              "employer_name": "Riverbend Engineering Ltd",
+              "gross_salary": 2436000,
+              "tds": 414232
+            }
+          ],
+          "interest": [
+            {
+              "bank": "Metro Finance Bank",
+              "account_type": "Savings",
+              "amount": 10669,
+              "tds": 0
+            },
+            {
+              "bank": "Unity Savings Bank",
+              "account_type": "Savings",
+              "amount": 30044,
+              "tds": 0
+            }
+          ],
+          "dividends": [
+            {
+              "company": "Vertex Pharma Ltd",
+              "amount": 14470,
+              "tds": 1447
+            },
+            {
+              "company": "Orion Power Ltd",
+              "amount": 24253,
+              "tds": 2425
+            }
+          ],
+          "totals": {
+            "salary": 2436000,
+            "interest": 40713,
+            "dividends": 38723,
+            "tds": 418104
+          }
+        },
+        "2025-26": {
+          "pan": "CDEPK9012M",
+          "name": "Rohan Kapoor",
+          "financial_year": "2025-26",
+          "assessment_year": "2026-27",
+          "generated_on": "2026-06-15",
+          "salary": [
+            {
+              "employer_tan": "PNEA08901J",
+              "employer_name": "Riverbend Engineering Ltd",
+              "gross_salary": 2561000,
+              "tds": 453232
+            }
+          ],
+          "interest": [
+            {
+              "bank": "Coastal Co-operative Bank",
+              "account_type": "Savings",
+              "amount": 10764,
+              "tds": 0
+            },
+            {
+              "bank": "Sunrise Bank",
+              "account_type": "Fixed Deposit",
+              "amount": 53945,
+              "tds": 5394
+            }
+          ],
+          "dividends": [
+            {
+              "company": "Orion Power Ltd",
+              "amount": 22087,
+              "tds": 2208
+            },
+            {
+              "company": "Lakeside Cement Ltd",
+              "amount": 2757,
+              "tds": 0
+            }
+          ],
+          "totals": {
+            "salary": 2561000,
+            "interest": 64709,
+            "dividends": 24844,
+            "tds": 460834
+          }
+        }
+      },
+      "filed_returns": [
+        {
+          "pan": "CDEPK9012M",
+          "assessment_year": "2026-27",
+          "itr_form": "ITR-2",
+          "filing_type": "Original",
+          "filing_date": "2026-07-06",
+          "ack_no": "306039293505381",
+          "status": "Successfully e-Verified",
+          "gross_total_income": 2575553,
+          "total_tax_liability": 481173,
+          "taxes_paid": 460834,
+          "refund": 0,
+          "tax_payable": 20339
+        },
+        {
+          "pan": "CDEPK9012M",
+          "assessment_year": "2025-26",
+          "itr_form": "ITR-2",
+          "filing_type": "Original",
+          "filing_date": "2025-07-28",
+          "ack_no": "732657331374017",
+          "status": "ITR Processed - Refund Issued",
+          "gross_total_income": 2440436,
+          "total_tax_liability": 439016,
+          "taxes_paid": 418104,
+          "refund": 0,
+          "tax_payable": 20912
+        }
+      ]
+    },
+    {
+      "pan": "DEFPN3456N",
+      "name": "Ananya Nair",
+      "dob": "1995-06-18",
+      "email": "ananya.nair@example.com",
+      "mobile": "9800000004",
+      "password": "Test@1234",
+      "secure_message": "Paper boats in July",
+      "otp_enabled": false,
+      "show_notice": true,
+      "ais": {
+        "2023-24": {
+          "pan": "DEFPN3456N",
+          "name": "Ananya Nair",
+          "financial_year": "2023-24",
+          "assessment_year": "2024-25",
+          "generated_on": "2024-06-15",
+          "salary": [
+            {
+              "employer_tan": "PNEA08901J",
+              "employer_name": "Riverbend Engineering Ltd",
+              "gross_salary": 1200000,
+              "tds": 71500
+            }
+          ],
+          "interest": [
+            {
+              "bank": "Sunrise Bank",
+              "account_type": "Fixed Deposit",
+              "amount": 36293,
+              "tds": 0
+            }
+          ],
+          "dividends": [
+            {
+              "company": "Vertex Pharma Ltd",
+              "amount": 10289,
+              "tds": 1028
+            }
+          ],
+          "totals": {
+            "salary": 1200000,
+            "interest": 36293,
+            "dividends": 10289,
+            "tds": 72528
+          }
+        },
+        "2024-25": {
+          "pan": "DEFPN3456N",
+          "name": "Ananya Nair",
+          "financial_year": "2024-25",
+          "assessment_year": "2025-26",
+          "generated_on": "2025-06-15",
+          "salary": [
+            {
+              "employer_tan": "PNEA08901J",
+              "employer_name": "Riverbend Engineering Ltd",
+              "gross_salary": 1253000,
+              "tds": 79768
+            }
+          ],
+          "interest": [
+            {
+              "bank": "Metro Finance Bank",
+              "account_type": "Fixed Deposit",
+              "amount": 39662,
+              "tds": 0
+            },
+            {
+              "bank": "Sunrise Bank",
+              "account_type": "Fixed Deposit",
+              "amount": 26571,
+              "tds": 0
+            }
+          ],
+          "dividends": [
+            {
+              "company": "Orion Power Ltd",
+              "amount": 4667,
+              "tds": 0
+            },
+            {
+              "company": "Saffron Textiles Ltd",
+              "amount": 13075,
+              "tds": 1307
+            }
+          ],
+          "totals": {
+            "salary": 1253000,
+            "interest": 66233,
+            "dividends": 17742,
+            "tds": 81075
+          }
+        },
+        "2025-26": {
+          "pan": "DEFPN3456N",
+          "name": "Ananya Nair",
+          "financial_year": "2025-26",
+          "assessment_year": "2026-27",
+          "generated_on": "2026-06-15",
+          "salary": [
+            {
+              "employer_tan": "PNEA08901J",
+              "employer_name": "Riverbend Engineering Ltd",
+              "gross_salary": 1368000,
+              "tds": 102544
+            }
+          ],
+          "interest": [
+            {
+              "bank": "Coastal Co-operative Bank",
+              "account_type": "Savings",
+              "amount": 25216,
+              "tds": 0
+            },
+            {
+              "bank": "Sunrise Bank",
+              "account_type": "Savings",
+              "amount": 35668,
+              "tds": 0
+            }
+          ],
+          "dividends": [
+            {
+              "company": "Orion Power Ltd",
+              "amount": 11348,
+              "tds": 1134
+            },
+            {
+              "company": "Lakeside Cement Ltd",
+              "amount": 19060,
+              "tds": 1906
+            }
+          ],
+          "totals": {
+            "salary": 1368000,
+            "interest": 60884,
+            "dividends": 30408,
+            "tds": 105584
+          }
+        }
+      },
+      "filed_returns": [
+        {
+          "pan": "DEFPN3456N",
+          "assessment_year": "2026-27",
+          "itr_form": "ITR-2",
+          "filing_type": "Original",
+          "filing_date": "2026-07-27",
+          "ack_no": "827373139902597",
+          "status": "Successfully e-Verified",
+          "gross_total_income": 1384292,
+          "total_tax_liability": 121533,
+          "taxes_paid": 105584,
+          "refund": 0,
+          "tax_payable": 15949
+        },
+        {
+          "pan": "DEFPN3456N",
+          "assessment_year": "2025-26",
+          "itr_form": "ITR-2",
+          "filing_type": "Original",
+          "filing_date": "2025-07-19",
+          "ack_no": "281623980965199",
+          "status": "ITR Processed",
+          "gross_total_income": 1261975,
+          "total_tax_liability": 96091,
+          "taxes_paid": 81075,
+          "refund": 0,
+          "tax_payable": 15016
+        }
+      ]
+    },
+    {
+      "pan": "EFGPR7890P",
+      "name": "Vikram Reddy",
+      "dob": "1985-11-30",
+      "email": "vikram.reddy@example.com",
+      "mobile": "9800000005",
+      "password": "Test@1234",
+      "secure_message": "Old clock on the wall",
+      "otp_enabled": false,
+      "show_notice": false,
+      "ais": {
+        "2023-24": {
+          "pan": "EFGPR7890P",
+          "name": "Vikram Reddy",
+          "financial_year": "2023-24",
+          "assessment_year": "2024-25",
+          "generated_on": "2024-06-15",
+          "salary": [
+            {
+              "employer_tan": "PNEA08901J",
+              "employer_name": "Riverbend Engineering Ltd",
+              "gross_salary": 2105000,
+              "tds": 310960
+            }
+          ],
+          "interest": [
+            {
+              "bank": "Sunrise Bank",
+              "account_type": "Savings",
+              "amount": 34947,
+              "tds": 0
+            },
+            {
+              "bank": "Unity Savings Bank",
+              "account_type": "Fixed Deposit",
+              "amount": 34116,
+              "tds": 0
+            }
+          ],
+          "dividends": [
+            {
+              "company": "Saffron Textiles Ltd",
+              "amount": 22606,
+              "tds": 2260
+            },
+            {
+              "company": "Vertex Pharma Ltd",
+              "amount": 5680,
+              "tds": 568
+            }
+          ],
+          "totals": {
+            "salary": 2105000,
+            "interest": 69063,
+            "dividends": 28286,
+            "tds": 313788
+          }
+        },
+        "2024-25": {
+          "pan": "EFGPR7890P",
+          "name": "Vikram Reddy",
+          "financial_year": "2024-25",
+          "assessment_year": "2025-26",
+          "generated_on": "2025-06-15",
+          "salary": [
+            {
+              "employer_tan": "PNEA08901J",
+              "employer_name": "Riverbend Engineering Ltd",
+              "gross_salary": 2239000,
+              "tds": 352768
+            }
+          ],
+          "interest": [
+            {
+              "bank": "Unity Savings Bank",
+              "account_type": "Fixed Deposit",
+              "amount": 16675,
+              "tds": 0
+            },
+            {
+              "bank": "Coastal Co-operative Bank",
+              "account_type": "Savings",
+              "amount": 43765,
+              "tds": 4376
+            }
+          ],
+          "dividends": [
+            {
+              "company": "Saffron Textiles Ltd",
+              "amount": 10920,
+              "tds": 1092
+            },
+            {
+              "company": "Lakeside Cement Ltd",
+              "amount": 6783,
+              "tds": 678
+            }
+          ],
+          "totals": {
+            "salary": 2239000,
+            "interest": 60440,
+            "dividends": 17703,
+            "tds": 358914
+          }
+        },
+        "2025-26": {
+          "pan": "EFGPR7890P",
+          "name": "Vikram Reddy",
+          "financial_year": "2025-26",
+          "assessment_year": "2026-27",
+          "generated_on": "2026-06-15",
+          "salary": [
+            {
+              "employer_tan": "PNEA08901J",
+              "employer_name": "Riverbend Engineering Ltd",
+              "gross_salary": 2366000,
+              "tds": 392392
+            }
+          ],
+          "interest": [
+            {
+              "bank": "Unity Savings Bank",
+              "account_type": "Fixed Deposit",
+              "amount": 14075,
+              "tds": 0
+            },
+            {
+              "bank": "Coastal Co-operative Bank",
+              "account_type": "Savings",
+              "amount": 41887,
+              "tds": 4188
+            }
+          ],
+          "dividends": [
+            {
+              "company": "Lakeside Cement Ltd",
+              "amount": 8739,
+              "tds": 873
+            },
+            {
+              "company": "Orion Power Ltd",
+              "amount": 2881,
+              "tds": 0
+            }
+          ],
+          "totals": {
+            "salary": 2366000,
+            "interest": 55962,
+            "dividends": 11620,
+            "tds": 397453
+          }
+        }
+      },
+      "filed_returns": [
+        {
+          "pan": "EFGPR7890P",
+          "assessment_year": "2026-27",
+          "itr_form": "ITR-2",
+          "filing_type": "Original",
+          "filing_date": "2026-07-07",
+          "ack_no": "592347737712920",
+          "status": "Successfully e-Verified",
+          "gross_total_income": 2358582,
+          "total_tax_liability": 413478,
+          "taxes_paid": 397453,
+          "refund": 0,
+          "tax_payable": 16025
+        },
+        {
+          "pan": "EFGPR7890P",
+          "assessment_year": "2025-26",
+          "itr_form": "ITR-2",
+          "filing_type": "Original",
+          "filing_date": "2025-07-17",
+          "ack_no": "160533960250174",
+          "status": "ITR Processed",
+          "gross_total_income": 2242143,
+          "total_tax_liability": 377149,
+          "taxes_paid": 358914,
+          "refund": 0,
+          "tax_payable": 18235
+        },
+        {
+          "pan": "EFGPR7890P",
+          "assessment_year": "2024-25",
+          "itr_form": "ITR-2",
+          "filing_type": "Original",
+          "filing_date": "2024-07-15",
+          "ack_no": "473780114816377",
+          "status": "ITR Processed - Refund Issued",
+          "gross_total_income": 2127349,
+          "total_tax_liability": 341333,
+          "taxes_paid": 313788,
+          "refund": 0,
+          "tax_payable": 27545
+        }
+      ]
+    },
+    {
+      "pan": "FGHPJ2345Q",
+      "name": "Meera Joshi",
+      "dob": "1991-02-14",
+      "email": "meera.joshi@example.com",
+      "mobile": "9800000006",
+      "password": "Test@1234",
+      "secure_message": "Jasmine on the balcony",
+      "otp_enabled": false,
+      "show_notice": false,
+      "ais": {
+        "2023-24": {
+          "pan": "FGHPJ2345Q",
+          "name": "Meera Joshi",
+          "financial_year": "2023-24",
+          "assessment_year": "2024-25",
+          "generated_on": "2024-06-15",
+          "salary": [
+            {
+              "employer_tan": "BLRN01234E",
+              "employer_name": "Nimbus Softworks Pvt Ltd",
+              "gross_salary": 700000,
+              "tds": 0
+            }
+          ],
+          "interest": [
+            {
+              "bank": "Coastal Co-operative Bank",
+              "account_type": "Savings",
+              "amount": 52102,
+              "tds": 5210
+            },
+            {
+              "bank": "Metro Finance Bank",
+              "account_type": "Savings",
+              "amount": 33831,
+              "tds": 0
+            }
+          ],
+          "dividends": [
+            {
+              "company": "Lakeside Cement Ltd",
+              "amount": 15323,
+              "tds": 1532
+            }
+          ],
+          "totals": {
+            "salary": 700000,
+            "interest": 85933,
+            "dividends": 15323,
+            "tds": 6742
+          }
+        },
+        "2024-25": {
+          "pan": "FGHPJ2345Q",
+          "name": "Meera Joshi",
+          "financial_year": "2024-25",
+          "assessment_year": "2025-26",
+          "generated_on": "2025-06-15",
+          "salary": [
+            {
+              "employer_tan": "BLRN01234E",
+              "employer_name": "Nimbus Softworks Pvt Ltd",
+              "gross_salary": 752000,
+              "tds": 0
+            }
+          ],
+          "interest": [
+            {
+              "bank": "Sunrise Bank",
+              "account_type": "Savings",
+              "amount": 59692,
+              "tds": 5969
+            }
+          ],
+          "dividends": [
+            {
+              "company": "Saffron Textiles Ltd",
+              "amount": 19636,
+              "tds": 1963
+            },
+            {
+              "company": "Vertex Pharma Ltd",
+              "amount": 16461,
+              "tds": 1646
+            }
+          ],
+          "totals": {
+            "salary": 752000,
+            "interest": 59692,
+            "dividends": 36097,
+            "tds": 9578
+          }
+        },
+        "2025-26": {
+          "pan": "FGHPJ2345Q",
+          "name": "Meera Joshi",
+          "financial_year": "2025-26",
+          "assessment_year": "2026-27",
+          "generated_on": "2026-06-15",
+          "salary": [
+            {
+              "employer_tan": "BLRN01234E",
+              "employer_name": "Nimbus Softworks Pvt Ltd",
+              "gross_salary": 823000,
+              "tds": 25792
+            }
+          ],
+          "interest": [
+            {
+              "bank": "Sunrise Bank",
+              "account_type": "Fixed Deposit",
+              "amount": 49250,
+              "tds": 4925
+            }
+          ],
+          "dividends": [
+            {
+              "company": "Orion Power Ltd",
+              "amount": 20583,
+              "tds": 2058
+            },
+            {
+              "company": "Saffron Textiles Ltd",
+              "amount": 19195,
+              "tds": 1919
+            }
+          ],
+          "totals": {
+            "salary": 823000,
+            "interest": 49250,
+            "dividends": 39778,
+            "tds": 34694
+          }
+        }
+      },
+      "filed_returns": [
+        {
+          "pan": "FGHPJ2345Q",
+          "assessment_year": "2026-27",
+          "itr_form": "ITR-2",
+          "filing_type": "Original",
+          "filing_date": "2026-07-29",
+          "ack_no": "740759569839445",
+          "status": "Successfully e-Verified",
+          "gross_total_income": 837028,
+          "total_tax_liability": 35051,
+          "taxes_paid": 34694,
+          "refund": 0,
+          "tax_payable": 357
+        },
+        {
+          "pan": "FGHPJ2345Q",
+          "assessment_year": "2025-26",
+          "itr_form": "ITR-2",
+          "filing_type": "Original",
+          "filing_date": "2025-07-25",
+          "ack_no": "542020772877600",
+          "status": "ITR Processed",
+          "gross_total_income": 772789,
+          "total_tax_liability": 28370,
+          "taxes_paid": 9578,
+          "refund": 0,
+          "tax_payable": 18792
+        },
+        {
+          "pan": "FGHPJ2345Q",
+          "assessment_year": "2024-25",
+          "itr_form": "ITR-2",
+          "filing_type": "Original",
+          "filing_date": "2024-07-24",
+          "ack_no": "957020947755306",
+          "status": "ITR Processed - Refund Issued",
+          "gross_total_income": 726256,
+          "total_tax_liability": 23531,
+          "taxes_paid": 6742,
+          "refund": 0,
+          "tax_payable": 16789
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,18 @@
+# Keep the build context small and secrets/downloads out of the image.
+**/.venv/
+**/__pycache__/
+**/*.pyc
+**/.pytest_cache/
+.git/
+.run/
+backend/media/
+backend/.env
+docker/.env.docker
+# Only backend/ is copied into the image; the rest is build-context weight.
+frontend/
+mock_tax_portal/
+taxdocs-django/
+e2e/
+docs/
+*.pdf
+*.md

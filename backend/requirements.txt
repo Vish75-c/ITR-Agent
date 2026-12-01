@@ -1,0 +1,15 @@
+# Runtime (regenerated to match the working venv, so a Docker image installs the same stack).
+Django>=5.1
+djangorestframework>=3.15
+psycopg[binary]>=3.2
+python-dotenv>=1.0
+cryptography>=42
+anthropic>=2.14
+playwright>=1.50
+seleniumbase>=4.59  # stealth browser for the real portal (TAX_FETCH_STEALTH=1)
+pydantic>=2.0
+pypdf>=5.0
+
+# Tests
+pytest>=8.0
+pytest-django>=4.8

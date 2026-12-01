@@ -1,0 +1,42 @@
+# The tax-fetch worker in a container: a non-headless Chromium on a virtual screen (Xvfb),
+# so AIS downloads work with no window on the host. Everything else (mock portal, Django API,
+# staff app, PostgreSQL) keeps running on the host as before.
+#
+#   docker compose up -d --build worker      # build + start
+#   docker compose logs -f worker            # follow its output
+#   docker compose stop worker               # graceful stop (finishes the run in progress)
+#
+# Or through the usual scripts:  TAX_FETCH_WORKER=docker ./start.sh   and   ./stop.sh
+services:
+  worker:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    image: itr-agent-worker
+    init: true                 # reap Chromium's zombie child processes
+    shm_size: "1gb"            # Chromium crashes on Docker's 64MB default /dev/shm
+    restart: unless-stopped
+    stop_grace_period: 45s     # let the worker finish the run in progress (up to ~30s) on stop
+    env_file:
+      # App settings + Fernet key, shared with the host stack.
+      - backend/.env
+      # Container-only DB login (+ optional ANTHROPIC_API_KEY / TAX_FETCH_LLM). Created by
+      # docker/setup-postgres.sh. Later file wins, so these override backend/.env.
+      - path: docker/.env.docker
+        required: false
+    environment:
+      # Xvfb gives Chromium a screen, so run it visible — this is the whole point.
+      TAX_FETCH_HEADLESS: "false"
+      TAX_FETCH_NO_SANDBOX: "1"     # Chromium needs this to start as root in a container
+      DISPLAY: ":99"
+      # Reach the host's PostgreSQL. host.docker.internal resolves via extra_hosts below.
+      PGHOST: host.docker.internal
+      PGPORT: "5432"
+    extra_hosts:
+      # Makes host.docker.internal resolve on a Linux server too (Docker Desktop has it already).
+      - "host.docker.internal:host-gateway"
+    volumes:
+      # Downloads land where the staff app reads them.
+      - ./backend/media:/app/backend/media
+      # Logs and the LLM relay folder (used when TAX_FETCH_LLM=relay).
+      - ./.run:/app/.run

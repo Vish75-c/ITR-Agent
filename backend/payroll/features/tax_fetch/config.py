@@ -1,0 +1,127 @@
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+BACKEND_DIR = Path(__file__).resolve().parents[3]
+
+
+def _env_bool(name, default):
+    return os.environ.get(name, str(default)).strip().lower() in ("1", "true", "yes")
+
+
+@dataclass
+class AgentConfig:
+    portal_url: str = field(default_factory=lambda: os.environ.get("TAX_PORTAL_URL", "http://localhost:8300"))
+    # mock  : the bundled TaxDesk practice portal (fixed element ids, data-page attributes).
+    # real  : a live portal with no data-page hints; login + navigation go through generic
+    #         selectors and the LLM. Set TAX_FETCH_PORTAL_KIND=real for incometax.gov.in.
+    # auto  : decide on the first page load (mock if a data-page attribute is present).
+    portal_kind: str = field(default_factory=lambda: os.environ.get("TAX_FETCH_PORTAL_KIND", "auto"))
+    headless: bool = field(default_factory=lambda: _env_bool("TAX_FETCH_HEADLESS", True))
+    # Chromium refuses to start as root inside a container without --no-sandbox. Off by
+    # default so a normal host launch keeps the sandbox; the Docker worker sets it to 1.
+    no_sandbox: bool = field(default_factory=lambda: _env_bool("TAX_FETCH_NO_SANDBOX", False))
+    # Stealth (opt-in): attach Playwright to a SeleniumBase CDP (undetected) Chrome. Off by
+    # default: the live e-Filing portal answered "Request is not authenticated" through it,
+    # while the installed Chrome launched by Playwright without automation flags (the
+    # taxdocs-django setup, used for every non-local portal) logs in. Needs `seleniumbase`.
+    stealth: bool = field(default_factory=lambda: _env_bool("TAX_FETCH_STEALTH", False))
+    # Stealth only: use the unbranded Chromium (still supports extensions) instead of the
+    # system Chrome. Required to load the extension that sets auth for an authenticated proxy.
+    stealth_use_chromium: bool = field(default_factory=lambda: _env_bool("TAX_FETCH_STEALTH_CHROMIUM", False))
+    # Optional proxy "IP:PORT" or "USER:PASS@IP:PORT" (stealth mode). With auth, also set
+    # TAX_FETCH_STEALTH_CHROMIUM=1 so the proxy-auth extension can load.
+    proxy: str = field(default_factory=lambda: os.environ.get("TAX_FETCH_PROXY", ""))
+    # The real portal is slower and OTP/CAPTCHA pages can take a while; be generous.
+    timeout_ms: int = field(default_factory=lambda: int(os.environ.get("TAX_FETCH_TIMEOUT_MS", "15000")))
+    # Pause between actions so the agent stays well under the portal's rate limit.
+    action_delay_ms: int = field(default_factory=lambda: int(os.environ.get("TAX_FETCH_ACTION_DELAY_MS", "250")))
+    # test: type the portal's test OTP / CAPTCHA; human: ask a person.
+    otp_mode: str = field(default_factory=lambda: os.environ.get("TAX_FETCH_OTP_MODE", "test"))
+    test_otp: str = field(default_factory=lambda: os.environ.get("TAX_FETCH_TEST_OTP", "123456"))
+    # CAPTCHA: test = type the portal's test answer (local mock only); auto = read the image
+    # with the Claude Code CLI and type it; human = show the image to a person.
+    captcha_mode: str = field(default_factory=lambda: os.environ.get("TAX_FETCH_CAPTCHA_MODE", "test"))
+    test_captcha: str = field(default_factory=lambda: os.environ.get("TAX_FETCH_TEST_CAPTCHA", "TEST01"))
+    # auto mode only: the Claude Code model that reads the CAPTCHA image. Empty = the CLI's
+    # own default (the logged-in account's model), which needs no API key.
+    captcha_model: str = field(default_factory=lambda: os.environ.get("TAX_FETCH_CAPTCHA_MODEL", "") or None)
+    max_human_captcha_tries: int = 3
+    # How many more times to press Continue when the live portal answers "Request is not
+    # authenticated" (EF500023) to the password step. EF500023 is the portal's session
+    # handshake, not a password check: taxdocs-django sees it on the first submit and gets in
+    # on the slower second one. Only EF500023 is retried; a wrong password never is.
+    auth_retries: int = field(default_factory=lambda: int(os.environ.get("TAX_FETCH_AUTH_RETRIES", "2")))
+    # Which documents to fetch for each filed return: form (the ITR PDF), receipt (the ITR-V
+    # PDF), json (the ITR data). Default: all three. TAX_FETCH_RETURN_DOCS=json for the JSON only.
+    return_docs: tuple = field(default_factory=lambda: tuple(
+        d.strip().lower() for d in os.environ.get("TAX_FETCH_RETURN_DOCS", "form,receipt,json").split(",") if d.strip()))
+    # Skip a filed return's document when it is already saved and looks complete (a filing's
+    # Form / Receipt / JSON never change once it has an acknowledgement number). 0 = always download.
+    skip_saved_returns: bool = field(default_factory=lambda: _env_bool("TAX_FETCH_SKIP_SAVED_RETURNS", True))
+    # Downloads land here (private, git-ignored).
+    media_dir: Path = field(default_factory=lambda: Path(
+        os.environ.get("TAX_FETCH_MEDIA_DIR", BACKEND_DIR / "media" / "tax_fetch")))
+    # LLM fallback for unexpected screens.
+    # api (Anthropic SDK) | cli (Claude Code `claude -p`) | auto | none
+    llm: str = field(default_factory=lambda: os.environ.get("TAX_FETCH_LLM", "auto"))
+    llm_model: str = field(default_factory=lambda: os.environ.get("TAX_FETCH_LLM_MODEL", "claude-opus-5-5"))
+    llm_effort: str = field(default_factory=lambda: os.environ.get("TAX_FETCH_LLM_EFFORT", "medium"))
+    # llm: Claude chooses every move to the AIS page / View Filed Returns (default).
+    # fixed: known menu clicks; Claude only on screens the script does not recognise.
+    navigation: str = field(default_factory=lambda: os.environ.get("TAX_FETCH_NAVIGATION", "llm"))
+    # On a real portal every move (login, menus, download) may go through the LLM, so allow
+    # more steps than the mock route needs.
+    max_llm_steps: int = field(default_factory=lambda: int(os.environ.get("TAX_FETCH_MAX_LLM_STEPS", "10")))
+    screenshot_dir: Path = field(default_factory=lambda: Path(
+        os.environ.get("TAX_FETCH_SCREENSHOT_DIR", BACKEND_DIR / "media" / "tax_fetch" / "_screens")))
+
+
+    def browser_launch_args(self):
+        """Extra Chromium flags for the current environment (empty on a normal host)."""
+        args = []
+        if self.no_sandbox:
+            # --disable-dev-shm-usage pairs with it: avoids Chromium filling a small /dev/shm.
+            args += ["--no-sandbox", "--disable-dev-shm-usage"]
+        return args
+
+    def _is_local_portal(self):
+        url = self.portal_url or ""
+        return any(h in url for h in ("localhost", "127.0.0.1", "0.0.0.0"))
+
+    def is_efiling_portal(self):
+        """The live Income Tax e-Filing portal (login and AIS go through real_portal.py)."""
+        return "incometax.gov.in" in (self.portal_url or "").lower()
+
+    def use_stealth(self):
+        """SeleniumBase stealth Chrome only when TAX_FETCH_STEALTH=1 (or stealth=True)."""
+        return self.stealth
+
+    def use_real_chrome(self):
+        """Installed Chrome without automation flags for any non-local portal; the local mock
+        keeps Playwright's bundled Chromium so tests stay lightweight."""
+        return not self._is_local_portal()
+
+    def effective_otp_mode(self):
+        """A real portal's OTP is sent to the taxpayer and can only come from a person, so a
+        non-local portal always uses human mode; the local mock keeps its test OTP."""
+        return self.otp_mode if self._is_local_portal() else "human"
+
+    def effective_captcha_mode(self):
+        """A real portal's CAPTCHA cannot be answered with a canned test string, so a non-local
+        portal never uses 'test': 'auto' still reads the image with the Claude Code CLI, and
+        anything else falls back to a person. The local mock keeps whatever mode is set."""
+        if self._is_local_portal():
+            return self.captcha_mode
+        return "auto" if self.captcha_mode == "auto" else "human"
+
+
+@dataclass(frozen=True)
+class Credentials:
+    pan: str
+    password: str
+
+    def __repr__(self):  # never print the password
+        return f"Credentials(pan={self.pan!r}, password='***')"
+
+    __str__ = __repr__

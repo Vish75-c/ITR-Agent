@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}TaxDocs{% endblock %} · AIS downloader</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --card: #fff; --text: #1d2430; --muted: #667085; --line: #e4e7ec;
+    --accent: #1f5eff; --accent-text: #fff; --ok: #12805c; --warn: #b54708; --bad: #c01e2e;
+    --log-bg: #0f1520; --log-text: #d0d7e2;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #12151b; --card: #1a1f27; --text: #e6e9ef; --muted: #98a2b3; --line: #2a313c;
+            --accent: #5b8cff; --ok: #3ccf91; --warn: #f5a524; --bad: #f97066; --log-bg: #0b0e13; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+         background: var(--bg); color: var(--text); }
+  header { padding: 18px 28px; border-bottom: 1px solid var(--line); background: var(--card);
+           display: flex; align-items: baseline; gap: 14px; }
+  header a { color: inherit; text-decoration: none; }
+  header h1 { font-size: 18px; margin: 0; }
+  header span { color: var(--muted); font-size: 13px; }
+  main { max-width: 1040px; margin: 24px auto; padding: 0 20px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px;
+          padding: 18px 20px; margin-bottom: 20px; }
+  .card-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
+  h2 { font-size: 16px; margin: 0; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 9px 8px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+  th { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); font-weight: 600; }
+  tr:last-child td { border-bottom: none; }
+  td.actions { text-align: right; white-space: nowrap; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .muted { color: var(--muted); font-size: 13px; }
+  .btn { display: inline-block; border: 1px solid var(--line); background: var(--card); color: var(--text);
+         padding: 6px 12px; border-radius: 7px; font: inherit; font-size: 14px; cursor: pointer; text-decoration: none; }
+  .btn:hover { border-color: var(--muted); }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+  .btn.danger { color: var(--bad); }
+  .badge { display: inline-block; padding: 1px 8px; border-radius: 99px; font-size: 12px; font-weight: 600;
+           border: 1px solid currentColor; }
+  .s-done { color: var(--ok); } .s-partial { color: var(--warn); } .s-failed { color: var(--bad); }
+  .s-running, .s-queued { color: var(--accent); }
+  .messages { list-style: none; padding: 0; margin: 0 0 16px; }
+  .messages li { padding: 10px 14px; border-radius: 8px; background: var(--card); border: 1px solid var(--line); }
+  .messages li.error { border-color: var(--bad); }
+  label { display: block; font-weight: 600; font-size: 14px; margin: 12px 0 4px; }
+  input[type=text], input[type=password] { width: 100%; max-width: 420px; padding: 8px 10px; font: inherit;
+         border: 1px solid var(--line); border-radius: 7px; background: var(--bg); color: var(--text); }
+  .helptext, .field-help { display: block; color: var(--muted); font-size: 13px; font-weight: 400; margin-top: 3px; }
+  .errorlist { color: var(--bad); margin: 4px 0; padding-left: 18px; font-size: 13px; }
+  dialog { border: 1px solid var(--line); border-radius: 12px; padding: 22px 24px; min-width: 420px;
+           background: var(--card); color: var(--text); }
+  dialog::backdrop { background: rgba(0,0,0,.35); }
+  dialog h3 { margin: 0 0 6px; }
+  .choices label, .choices li label { font-weight: 400; margin: 6px 0; }
+  .choices ul { list-style: none; padding: 0; margin: 0; }
+  fieldset { border: none; padding: 0; margin: 14px 0 0; }
+  legend { font-weight: 600; font-size: 14px; padding: 0; }
+  .row-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 18px; }
+  pre.log { background: var(--log-bg); color: var(--log-text); padding: 14px; border-radius: 8px;
+            max-height: 460px; overflow: auto; font-size: 12.5px; line-height: 1.45; white-space: pre-wrap; margin: 0; }
+  .files a { display: block; padding: 4px 0; }
+  .empty { color: var(--muted); padding: 18px 0; text-align: center; }
+</style>
+</head>
+<body>
+<header>
+  <h1><a href="{% url 'index' %}">TaxDocs</a></h1>
+  <span>AIS downloader, all financial years — runs only on this Mac</span>
+</header>
+<main>
+  {% if messages %}
+    <ul class="messages">{% for m in messages %}<li class="{{ m.tags }}">{{ m }}</li>{% endfor %}</ul>
+  {% endif %}
+  {% block content %}{% endblock %}
+</main>
+{% block scripts %}{% endblock %}
+</body>
+</html>

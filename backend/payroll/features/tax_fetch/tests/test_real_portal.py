@@ -1,0 +1,529 @@
+"""The live-portal route (real_portal.py) against a FAKE e-Filing site.
+
+Every request to eportal.incometax.gov.in / ais.insight.gov.in is answered by Playwright's
+request interception with the small pages below; nothing reaches the real portal. The fake
+reproduces what taxdocs-django meets on the live site: "Request is not authenticated" on the
+first password submit, a "Dual login detected" prompt, AIS opening in a new tab, and an
+encrypted (base64) AIS JSON.
+"""
+
+import base64
+
+import pytest
+
+from payroll.features.tax_fetch import AgentConfig, AgentStopped, Credentials, TaxPortalAgent
+from payroll.features.tax_fetch.checks import CheckFailed, check_ais_download
+from payroll.features.tax_fetch.navigator import Decision
+from payroll.features.tax_fetch.real_portal import fy_key
+
+LOGIN_URL = "https://eportal.incometax.gov.in/iec/foservices/#/login"
+PAN = "ABCDE1234F"
+ENCRYPTED_AIS = base64.b64encode(bytes(range(256)) * 20).decode()
+
+EFILING_HTML = """<!doctype html><html><body><div id="app"></div><script>
+const app = document.getElementById('app');
+let submits = 0;
+const WRONG = %(wrong)s;
+function loginPan() {
+  app.innerHTML = '<input type="text" placeholder="PAN/ Aadhaar/ Other User ID" id="panAdhaarUserId">'
+    + '<button id="c1">Continue</button>';
+  document.getElementById('c1').onclick = loginPassword;
+}
+function loginPassword() {
+  location.hash = '#/login/password';
+  app.innerHTML = '<p>Please confirm your secure access message</p>'
+    + '<input type="checkbox" id="sam"><input type="password" id="pwd">'
+    + '<div id="msg"></div><button id="c2">Continue</button>';
+  document.getElementById('c2').onclick = () => {
+    submits += 1;
+    if (WRONG) { document.getElementById('msg').innerText = 'Invalid Password'; return; }
+    if (submits === 1) { document.getElementById('msg').innerText = 'Request is not authenticated'; return; }
+    app.innerHTML = '<p>Dual Login Detected</p><button id="lh">Login Here</button>';
+    document.getElementById('lh').onclick = dashboard;
+  };
+}
+const HEADER = '<div class="hdr"><span>AARAV SHARMA</span><span>Individual</span></div>';
+function dashboard() {
+  location.hash = '#/dashboard';
+  app.innerHTML = HEADER + '<button id="hamburgerOpen">Menu</button>'
+    + '<nav id="menu" style="display:none"><a id="%(ais_id)s" href="#">AIS</a>'
+    + '<a id="e-File" href="#" aria-haspopup="true">%(efile)s</a>'
+    + '<div id="sub" style="display:none"><a href="#" id="itr" aria-haspopup="true">Income Tax Returns</a>'
+    + '<div id="sub2" style="display:none"><a href="#" id="vfr">View Filed Returns</a></div></div></nav>'
+    + '<p>Welcome back. Your PAN ABCDE1234F is linked with Aadhaar.</p>';
+  document.getElementById('hamburgerOpen').onclick = () => { document.getElementById('menu').style.display = 'block'; };
+  // Parents open their dropdowns on hover and NAVIGATE on click (like the real portal),
+  // so clicking e-File would wrongly go to "File Income Tax Return".
+  const ef = document.getElementById('e-File'), itr = document.getElementById('itr');
+  ef.onmouseenter = () => { document.getElementById('sub').style.display = 'block'; };
+  ef.onclick = (e) => { e.preventDefault(); location.hash = '#/dashboard/fileIncomeTaxReturn'; };
+  itr.onmouseenter = () => { document.getElementById('sub2').style.display = 'block'; };
+  itr.onclick = (e) => { e.preventDefault(); location.hash = '#/dashboard/fileIncomeTaxReturn'; };
+  document.getElementById('vfr').onclick = (e) => { e.preventDefault(); filedReturns(); };
+  document.getElementById('%(ais_id)s').onclick = (e) => {
+    e.preventDefault(); window.open('https://ais.insight.gov.in/complianceportal/ais/home');
+  };
+}
+const CARDS = [
+  {ay: '2026-27', ack: '414818620120726', date: 'Jul 12, 2026', docs: ['Form', 'Receipt', 'JSON']},
+  {ay: '2025-26', ack: '637984240110825', date: 'Aug 11, 2025', docs: ['Form', 'Receipt', 'JSON']},
+  {ay: '2024-25', ack: '711291240140724', date: 'Jul 14, 2024', docs: ['Form', 'Receipt']},
+];
+let shown = 2, fileClicks = 0;
+function card(c) {
+  return '<div class="card"><div class="head">A.Y. ' + c.ay + '</div><div class="body">'
+    + '<div>Filing Type<br>Original</div><div>Successfully e-verified<br>' + c.date + '</div>'
+    + '<div>ITR : ITR-2<br>Acknowledgement No : ' + c.ack + '<br>Filing Date : ' + c.date + '</div>'
+    + c.docs.map((d) => '<button class="dl" data-ay="' + c.ay + '" data-doc="' + d + '">Download ' + d + '</button>').join('')
+    + '</div></div>';
+}
+function filedReturns() {
+  location.hash = '#/dashboard/itrStatus/viewFiledReturns';
+  app.innerHTML = HEADER + '<h1>View Filed Returns</h1><p>17 Filings till date</p>'
+    + CARDS.slice(0, shown).map(card).join('')
+    + '<p>1 - ' + shown + ' of ' + shown + ' Items · 1 of 1 pages</p>'
+    + (shown < CARDS.length ? '<button id="more">View More</button>' : '');
+  const more = document.getElementById('more');
+  if (more) more.onclick = () => { shown = CARDS.length; filedReturns(); };
+  document.querySelectorAll('button.dl').forEach((b) => b.onclick = () => {
+    fileClicks += 1;
+    const json = b.dataset.doc === 'JSON';
+    const body = json ? JSON.stringify({PAN: 'ABCDE1234F', AssessmentYear: b.dataset.ay.slice(0, 4)})
+                      : Uint8Array.from(atob(PDF_B64_VALUE), (ch) => ch.charCodeAt(0));
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([body], {type: json ? 'application/json' : 'application/pdf'}));
+    a.download = b.dataset.doc + '_' + b.dataset.ay + (json ? '.json' : '.pdf');
+    document.body.appendChild(a); a.click();
+  });
+}
+loginPan();
+</script></body></html>"""
+
+AIS_HTML = """<!doctype html><html><body>
+<div class="header-profile"><button>AARAV SHARMA ABCDE1234F</button></div>
+<button id="open">OPENER_LABEL</button>
+YEAR_SELECT
+<div id="dlg" style="opacity:0">
+  <div class="row"><span>Annual Information Statement (AIS - Form 168) - PDF</span><button>Download</button></div>
+  <div class="row"><span>Annual Information Statement (AIS - Form 168) - JSON (for AIS Utility)</span>
+    <button id="dj">Download</button></div>
+</div>
+<div id="cap" class="modal-content" style="display:none">
+  <p>Please download JSON file only if you wish to view your AIS data on the utility</p>
+  <div class="captcha-box"><img id="pic" alt="" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==" width="200" height="50">
+    <input type="text" id="captchaInput"></div>
+  <div id="caperr"></div>
+  <button id="cancel">Cancel</button><button id="proceed">Proceed</button>
+</div>
+<script>
+let opened = false;  // like the live portal: the dialog is in the page, faded out, until opened
+let proceeds = 0, picture = 1, fyTag = '';
+const fySelect = document.getElementById('fy');
+if (fySelect) fySelect.onchange = () => {   // the page then shows that year (and its own file)
+  document.getElementById('open').innerText = 'Download AIS/TIS (F.Y. ' + fySelect.value + ')';
+  fyTag = btoa(fySelect.value);
+};
+document.getElementById('open').onclick = () => { opened = true; document.getElementById('dlg').style.opacity = 1; };
+document.getElementById('dj').onclick = () => {
+  if (!opened) return;
+  document.getElementById('cap').style.display = 'block';
+};
+document.getElementById('proceed').onclick = () => {
+  proceeds += 1;
+  if (document.getElementById('captchaInput').value !== '2CJFN') {
+    picture += 1;   // the portal shows a new picture after a wrong answer
+    document.getElementById('pic').src = document.getElementById('pic').src.split('#')[0] + '#' + picture;
+    document.getElementById('caperr').innerText = 'Invalid captcha. Please try again.';
+    return;
+  }
+  document.getElementById('cap').style.display = 'none';
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([%(blob)r + fyTag], {type: 'application/json'}));
+  a.download = 'ABCDE1234F_AIS.json'; document.body.appendChild(a); a.click();
+};
+</script></body></html>""".replace("%(blob)r", repr(ENCRYPTED_AIS))
+
+
+# Some accounts: the Instructions page has no download and no year; both are on the
+# "AIS 💡" tab next to "Instructions". The top menu's "AIS" item only reloads Instructions.
+TABS_HTML = """<nav class="top"><a href="#">Home</a><a href="#" id="top-ais">AIS</a><a href="#">Help</a></nav>
+<span>Home</span> &gt; <span>AIS</span>
+<ul class="nav-tabs"><li><a href="#" id="t-ins">Instructions</a></li><li><a href="#" id="t-ais">TAB_LABEL</a></li></ul>
+<div id="instructions"><h1>AIS Instructions</h1><p>Download Annual Information Statement (PDF/ JSON)</p></div>
+<div id="pane" style="display:none">PANE</div>
+<script>
+document.getElementById('t-ais').onclick = (e) => {
+  e.preventDefault();
+  document.getElementById('instructions').style.display = 'none';
+  setTimeout(() => { document.getElementById('pane').style.display = 'block'; }, 300);   // data loads
+};
+document.getElementById('top-ais').onclick = (e) => e.preventDefault();
+</script>"""
+
+
+def _blank_pdf_b64():
+    import io
+
+    from pypdf import PdfWriter
+    w = PdfWriter()
+    w.add_blank_page(width=200, height=200)
+    buf = io.BytesIO()
+    w.write(buf)
+    return base64.b64encode(buf.getvalue()).decode()
+
+
+EFILING_HTML = EFILING_HTML.replace("PDF_B64_VALUE", repr(_blank_pdf_b64()))
+
+
+def _route(agent, wrong_password=False, efile="e-File", ais_id="AIS", opener="Download AIS/TIS (F.Y. 2026-27)", years=None,
+           tabs=False, tab_label="AIS 💡"):
+    """ais_id / opener: rename the AIS menu link or the dialog button, as a portal redesign would.
+    years: give the AIS page a financial-year <select> (the first is the one shown).
+    tabs: put the download and the years on the "AIS 💡" tab, not on Instructions."""
+    efiling = EFILING_HTML % {"wrong": "true" if wrong_password else "false", "ais_id": ais_id, "efile": efile}
+    select = ('<label>Financial Year <select id="fy">'
+              + "".join(f"<option>{y}</option>" for y in years) + "</select></label>") if years else ""
+    head = f'<button id="open">{opener}</button>\n{select}'
+    if tabs:
+        head = TABS_HTML.replace("PANE", head).replace("TAB_LABEL", tab_label)
+    ais = AIS_HTML.replace('<button id="open">OPENER_LABEL</button>\nYEAR_SELECT', head)
+
+    def handle(route):
+        url = route.request.url
+        if "ais.insight.gov.in" in url:
+            return route.fulfill(status=200, content_type="text/html", body=ais)
+        if "eportal.incometax.gov.in" in url:
+            return route.fulfill(status=200, content_type="text/html", body=efiling)
+        return route.abort()      # nothing else may be fetched
+
+    agent._context.route("**/*", handle)
+
+
+class Person:
+    """Stands in for the staff member answering the 'Needs you' inbox."""
+
+    def __init__(self, *answers):
+        self.answers = list(answers)
+        self.asked = []
+
+    def __call__(self, kind, prompt, image):
+        self.asked.append((kind, image))
+        return self.answers.pop(0)
+
+
+class ScriptedClaude:
+    """Stands in for the Claude navigator: clicks the on-screen element whose text is one of
+    `pick` (the LAST listed wins, so a path like ["e-File", "Income Tax Returns", "View Filed
+    Returns"] goes deeper as items appear). say_done_first: answer "done" on the first turn."""
+
+    def __init__(self, pick=None, say_done_first=False):
+        self.picks = [pick] if isinstance(pick, str) else list(pick or [])
+        self.say_done_first = say_done_first
+        self.calls = []
+
+    def decide(self, goal, page_text, elements, history=(), tabs=()):
+        self.calls.append((goal, page_text, elements))
+        if self.say_done_first and len(self.calls) == 1:
+            return Decision(action="done", element=None, reason="looks done")
+        for want in reversed(self.picks):
+            for e in elements:
+                if e.text.strip().lower() == want.lower():
+                    return Decision(action="click", element=e.ref, reason=f"'{e.text}' fits the goal")
+        return Decision(action="unsure", element=None, reason="nothing fits")
+
+
+def _claude_saw(claude):
+    return " ".join(t + " ".join(e.text + " ".join(e.options) for e in els) for _, t, els in claude.calls)
+
+
+def _agent(tmp_path, person=None, navigator=None):
+    # JSON only: these tests are about the route; all three documents are covered by
+    # test_filed_returns_all_three_documents_when_configured.
+    config = AgentConfig(portal_url=LOGIN_URL, headless=True, media_dir=tmp_path / "media",
+                         screenshot_dir=tmp_path / "screens", stealth=False, return_docs=("json",))
+    agent = TaxPortalAgent(config, ask_human=person, navigator=navigator)
+    agent.start()
+    return agent
+
+
+def test_login_retries_ef500023_handles_dual_login_and_fetches_encrypted_ais(tmp_path):
+    person = Person("2CJFN")
+    agent = _agent(tmp_path, person)
+    try:
+        _route(agent)
+        agent.login(Credentials(PAN, "s3cret-Pass"))
+        assert agent.page.url.endswith("#/dashboard")
+        assert agent.portal_name == "AARAV SHARMA"        # read from the e-Filing header (above "Individual")
+        details = " ".join(s["detail"] for s in agent.steps)
+        assert "Request is not authenticated" in details and "Login Here" in details
+        assert "s3cret-Pass" not in details and PAN not in details
+
+        saved = agent.fetch_ais()
+        proceeds = agent._ais_tab.evaluate("proceeds")
+    finally:
+        agent.close()
+    assert [k for k, _ in person.asked] == ["captcha"]
+    assert person.asked[0][1][:8] == b"\x89PNG\r\n\x1a\n"      # the CAPTCHA picture went to the person
+    assert proceeds == 1                                      # Proceed pressed once, never on its own
+    assert saved.period == "FY2026-27"
+    assert saved.details["encrypted"] is True
+    stored = (tmp_path / "media" / PAN / "FY2026-27")
+    assert [p.read_text() for p in stored.glob("AIS_*.json")] == [ENCRYPTED_AIS]
+
+
+def test_wrong_captcha_answer_asks_again_with_the_new_picture(tmp_path):
+    person = Person("WRONG", "2CJFN")
+    agent = _agent(tmp_path, person)
+    try:
+        _route(agent)
+        agent.login(Credentials(PAN, "s3cret-Pass"))
+        saved = agent.fetch_ais()
+        proceeds = agent._ais_tab.evaluate("proceeds")
+    finally:
+        agent.close()
+    assert [k for k, _ in person.asked] == ["captcha", "captcha"]
+    assert proceeds == 2
+    assert saved.details["encrypted"] is True
+
+
+def test_captcha_rejected_three_times_stops(tmp_path):
+    agent = _agent(tmp_path, Person("A", "B", "C"))
+    try:
+        _route(agent)
+        agent.login(Credentials(PAN, "s3cret-Pass"))
+        with pytest.raises(AgentStopped) as e:
+            agent.fetch_ais()
+    finally:
+        agent.close()
+    assert e.value.code == "captcha_rejected"
+
+
+def test_fixed_route_never_asks_claude(tmp_path):
+    claude = ScriptedClaude(pick="AIS")
+    agent = _agent(tmp_path, Person("2CJFN"), claude)
+    try:
+        _route(agent)
+        agent.login(Credentials(PAN, "s3cret-Pass"))
+        agent.fetch_ais()
+    finally:
+        agent.close()
+    assert claude.calls == [] and agent.llm_steps == 0
+
+
+def test_claude_finds_a_renamed_ais_link(tmp_path):
+    claude = ScriptedClaude(pick="AIS")
+    agent = _agent(tmp_path, Person("2CJFN"), claude)
+    try:
+        _route(agent, ais_id="ais-menu-2027")         # the fixed route looks for a#AIS
+        agent.login(Credentials(PAN, "s3cret-Pass"))
+        saved = agent.fetch_ais()
+    finally:
+        agent.close()
+    assert agent.llm_steps == 1
+    goal, page_text, elements = claude.calls[0]
+    assert "AIS" in goal
+    shown = page_text + " ".join(e.text for e in elements)
+    assert PAN not in shown and "Aarav" not in shown and "s3cret-Pass" not in shown
+    assert any("LLM clicked 'AIS'" in s["detail"] for s in agent.steps)
+    assert saved.period == "FY2026-27" and saved.details["encrypted"] is True
+
+
+def test_claude_finds_a_renamed_download_button_and_captcha_stays_human(tmp_path):
+    claude = ScriptedClaude(pick="Get AIS files (F.Y. 2026-27)")
+    person = Person("2CJFN")
+    agent = _agent(tmp_path, person, claude)
+    try:
+        _route(agent, opener="Get AIS files (F.Y. 2026-27)")
+        agent.login(Credentials(PAN, "s3cret-Pass"))
+        saved = agent.fetch_ais()
+    finally:
+        agent.close()
+    assert agent.llm_steps == 1
+    assert [k for k, _ in person.asked] == ["captcha"]        # the CAPTCHA still went to a person
+    assert all("captcha" not in (g + t).lower() for g, t, _ in claude.calls)
+    assert saved.period == "FY2026-27"                         # read from the page, not the opener
+
+
+def test_when_claude_cannot_help_the_fixed_error_stops_the_run(tmp_path):
+    agent = _agent(tmp_path, Person("2CJFN"), ScriptedClaude(pick=None))
+    try:
+        _route(agent, ais_id="ais-menu-2027")
+        agent.login(Credentials(PAN, "s3cret-Pass"))
+        with pytest.raises(AgentStopped) as e:
+            agent.fetch_ais()
+    finally:
+        agent.close()
+    assert e.value.code == "element_missing"
+    assert any(s["step"] == "llm" and s["status"] == "stopped" for s in agent.steps)
+
+
+def test_fetch_ais_all_years_one_captcha_each(tmp_path):
+    person = Person("2CJFN", "2CJFN", "2CJFN")
+    agent = _agent(tmp_path, person)
+    saved_as_we_go = []
+    try:
+        _route(agent, years=["2026-27", "2025-26", "2024-25"])
+        agent.login(Credentials(PAN, "s3cret-Pass"))
+        result = agent.fetch_ais_all(on_saved=saved_as_we_go.append)
+    finally:
+        agent.close()
+    assert result.years == ["2026-27", "2025-26", "2024-25"] and result.failed == []
+    assert saved_as_we_go == result.files
+    assert len(person.asked) == 3
+    for fy in result.years:
+        assert len(list((tmp_path / "media" / PAN / f"FY{fy}").glob("AIS_*.json"))) == 1
+
+
+def test_download_and_years_only_on_the_ais_tab_next_to_instructions(tmp_path):
+    person = Person("2CJFN", "2CJFN")
+    agent = _agent(tmp_path, person)
+    try:
+        _route(agent, years=["2025-26", "2024-25"], tabs=True)
+        agent.login(Credentials(PAN, "s3cret-Pass"))
+        result = agent.fetch_ais_all()
+    finally:
+        agent.close()
+    assert result.years == ["2025-26", "2024-25"] and result.failed == []
+    assert any("tab next to Instructions" in s["detail"] for s in agent.steps), [s["detail"] for s in agent.steps if s["step"] == "select_fy"]
+
+
+def test_claude_finds_the_year_tab_when_its_label_changed(tmp_path):
+    claude = ScriptedClaude(pick="Statement view")
+    agent = _agent(tmp_path, Person("2CJFN", "2CJFN"), claude)
+    try:
+        _route(agent, years=["2025-26", "2024-25"], tabs=True, tab_label="Statement view")
+        agent.login(Credentials(PAN, "s3cret-Pass"))
+        result = agent.fetch_ais_all()
+    finally:
+        agent.close()
+    assert result.years == ["2025-26", "2024-25"] and result.failed == []
+    assert agent.llm_steps == 1 and "financial year" in claude.calls[0][0]
+
+
+def test_fetch_ais_all_without_a_year_selector_saves_the_shown_year_and_says_so(tmp_path):
+    agent = _agent(tmp_path, Person("2CJFN"))
+    try:
+        _route(agent)
+        agent.login(Credentials(PAN, "s3cret-Pass"))
+        result = agent.fetch_ais_all()
+    finally:
+        agent.close()
+    assert result.years == ["2026-27"]
+    assert result.failed and "year selector" in result.failed[0]
+    assert any("text that looks like a year" in s["detail"] for s in agent.steps)
+
+
+def test_filed_returns_fixed_route_fetches_every_return(tmp_path):
+    claude = ScriptedClaude(pick="e-File")
+    agent = _agent(tmp_path, navigator=claude)
+    try:
+        _route(agent)
+        agent.login(Credentials(PAN, "s3cret-Pass"))
+        result = agent.fetch_filed_returns()
+    finally:
+        agent.close()
+    assert claude.calls == []                                        # the fixed route matched
+    assert result.years == ["2026-27", "2025-26", "2024-25"]          # View More pressed for the older one
+    assert [(c["assessment_year"], c["itr_form"], c["ack_no"], c["filing_date"]) for c in result.returns][:1] == \
+        [("2026-27", "ITR-2", "414818620120726", "2026-07-12")]
+    # Only the JSON (set in _agent): 2026-27 and 2025-26; 2024-25 offers none, which is noted, not a failure.
+    assert [f.kind for f in result.files] == ["itr_json", "itr_json"] and result.failed == []
+    assert any(s["status"] == "skipped" and "2024-25" in s["detail"] for s in agent.steps)
+    ay = tmp_path / "media" / PAN / "AY2026-27"
+    assert sorted(p.name for p in ay.iterdir()) == ["ITR_ITR-2_414818620120726.json"]
+
+
+def test_filed_returns_all_three_documents_when_configured(tmp_path):
+    agent = _agent(tmp_path)
+    agent.config.return_docs = ("form", "receipt", "json")
+    try:
+        _route(agent)
+        agent.login(Credentials(PAN, "s3cret-Pass"))
+        result = agent.fetch_filed_returns(years=1)
+    finally:
+        agent.close()
+    ay = tmp_path / "media" / PAN / "AY2026-27"
+    assert sorted(p.name for p in ay.iterdir()) == [
+        "ITR-V_414818620120726.pdf", "ITR_ITR-2_414818620120726.json", "ITR_ITR-2_414818620120726.pdf"]
+    assert len(result.files) == 3
+
+
+def test_claude_finds_a_renamed_efile_menu_and_never_sees_pan_or_name(tmp_path):
+    claude = ScriptedClaude(pick=["e-Filing Services", "Income Tax Returns", "View Filed Returns"],
+                            say_done_first=True)
+    agent = _agent(tmp_path, navigator=claude)
+    try:
+        _route(agent, efile="e-Filing Services")
+        agent.login(Credentials(PAN, "s3cret-Pass"))
+        result = agent.fetch_filed_returns(years=1)
+    finally:
+        agent.close()
+    assert result.years == ["2026-27"] and len(result.files) == 1
+    assert agent.llm_steps >= 3
+    assert any("NOT reached" in s["detail"] or "goal is reached" in s["detail"] for s in agent.steps)
+    seen = _claude_saw(claude)
+    assert PAN not in seen and "AARAV" not in seen.upper() and "SHARMA" not in seen.upper()
+    assert "s3cret-Pass" not in seen and "[NAME]" in seen
+
+
+def test_home_page_url_is_normalised_to_the_login_route(tmp_path):
+    # A customer saved with the public home page (no PAN box) must still log in: the agent
+    # always enters income-tax.gov.in at its canonical login SPA route.
+    person = Person("2CJFN")
+    config = AgentConfig(portal_url="https://www.incometax.gov.in/iec/foportal", headless=True,
+                         media_dir=tmp_path / "media", screenshot_dir=tmp_path / "screens", stealth=False)
+    agent = TaxPortalAgent(config, ask_human=person)
+    agent.start()
+    try:
+        _route(agent)
+        agent.login(Credentials(PAN, "s3cret-Pass"))
+        assert agent.page.url.endswith("#/dashboard")
+        assert agent.portal_name == "AARAV SHARMA"
+    finally:
+        agent.close()
+
+
+def test_wrong_password_stops_without_retry(tmp_path):
+    agent = _agent(tmp_path)
+    try:
+        _route(agent, wrong_password=True)
+        with pytest.raises(AgentStopped) as e:
+            agent.login(Credentials(PAN, "wrong"))
+        submits = agent.page.evaluate("submits")
+    finally:
+        agent.close()
+    assert e.value.code == "wrong_password"
+    assert submits == 1          # a wrong password is never sent twice
+
+
+def test_asking_for_a_year_the_page_cannot_show_stops(tmp_path):
+    agent = _agent(tmp_path)
+    try:
+        _route(agent)
+        agent.login(Credentials(PAN, "s3cret-Pass"))
+        with pytest.raises(AgentStopped) as e:
+            agent.fetch_ais("2023-24")
+    finally:
+        agent.close()
+    assert e.value.code == "fy_not_available"
+
+
+def test_check_ais_download(tmp_path):
+    enc = tmp_path / "enc.json"
+    enc.write_text(ENCRYPTED_AIS)
+    assert check_ais_download(enc, PAN, "2026-27") == {"encrypted": True, "financial_year": "2026-27"}
+
+    plain = tmp_path / "plain.json"
+    plain.write_text('{"pan": "%s", "financial_year": "2026-27"}' % PAN)
+    assert check_ais_download(plain, PAN, "2026-27")["pan"] == PAN
+
+    html = tmp_path / "error.json"
+    html.write_text("<html><body>Session expired</body></html>" * 20)
+    with pytest.raises(CheckFailed):
+        check_ais_download(html, PAN, "2026-27")
+
+
+def test_fy_key():
+    assert fy_key("Download AIS/TIS (F.Y. 2026-27)") == "2026-27"
+    assert fy_key("2025-2026") == "2025-26"
+    assert fy_key("no year here") is None
