@@ -95,8 +95,12 @@ TAX_FETCH = {
     # Off for mock portals with fictional accounts. A real deployment MUST set this to 1
     # (DPDP Act, 2023): then every customer needs a recorded consent before any run.
     "REQUIRE_CONSENT": os.environ.get("TAX_FETCH_REQUIRE_CONSENT", "0") == "1",
-    # How long a run waits for a person to answer a "Needs you" request.
-    "HUMAN_TIMEOUT_SECONDS": {"captcha": 100, "otp": 300},
+    # How long a run waits for a person to answer a "Needs you" request (seconds). The CAPTCHA
+    # one gives time to open the inbox and type the characters; override per deployment.
+    "HUMAN_TIMEOUT_SECONDS": {
+        "captcha": int(os.environ.get("TAX_FETCH_CAPTCHA_TIMEOUT", "300")),
+        "otp": int(os.environ.get("TAX_FETCH_OTP_TIMEOUT", "300")),
+    },
     "WORKER_POLL_SECONDS": 2,
 }
 

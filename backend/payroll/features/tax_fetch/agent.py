@@ -162,7 +162,7 @@ class AisResult:
 # Stops that lose only the one AIS year being fetched; the next year is still tried.
 # Anything else (login gone, lockout, rate limit, nobody answering "Needs you") ends the run.
 YEAR_ONLY_STOPS = {"download_missing", "file_check_failed", "captcha_rejected", "fy_not_available",
-                   "ais_requested", "timeout"}
+                   "ais_requested", "timeout", "ais_pdf_too_large", "download_refused", "ais_queued"}
 
 
 RETURN_DOCS = (("form", "Download Form"), ("receipt", "Download Receipt"), ("json", "Download JSON"))
@@ -644,16 +644,32 @@ class TaxPortalAgent:
                     saved.details = {"encrypted": bool(data.get("encrypted")), "pages": data.get("pages")}
             return saved
 
-        saved = self._fetch_ais_docs(fetch_doc, fy, t0)
+        saved = self._fetch_ais_docs(fetch_doc, fy, t0, reset=lambda: real_portal.close_dialog(tab))
         real_portal.close_dialog(tab)
         return saved
 
-    def _fetch_ais_docs(self, fetch_doc, fy, t0):
+    def _fetch_ais_docs(self, fetch_doc, fy, t0, reset=None):
         """Each AIS file of config.ais_docs for one year (the download dialog offers them side by
         side). The first is the year's main file: it fails the year. A later one (the PDF after
-        the JSON) failing on its own is noted on the main file and the run carries on."""
+        the JSON) failing on its own is noted on the main file and the run carries on.
+
+        If the primary is the PDF and the portal refuses it as "too large to generate", fall back
+        to the JSON (AIS Utility file) for this year when ais_json_if_pdf_too_large is set."""
         docs = self.config.ais_docs or ("pdf",)
-        main = fetch_doc(docs[0], t0)
+        try:
+            main = fetch_doc(docs[0], t0)
+        except AgentStopped as e:
+            if not (docs[0] == "pdf" and e.code in ("ais_pdf_too_large", "download_refused")
+                    and self.config.ais_json_if_pdf_too_large and "json" not in docs):
+                raise
+            self._record("download", "ok",
+                         f"The AIS PDF for FY {fy} is too large for the portal to generate; "
+                         "fetching the JSON (AIS Utility file) instead.")
+            if reset:
+                reset()                               # clear the stale 'too large' dialog/message
+            main = fetch_doc("json", time.monotonic())
+            main.notes.append(f"FY {fy}: AIS PDF too large; fetched the JSON (AIS Utility file) instead")
+            docs = ("json",)                          # no PDF companion to add after a JSON fallback
         for doc in docs[1:]:
             try:
                 main.companions.append(fetch_doc(doc, time.monotonic()))

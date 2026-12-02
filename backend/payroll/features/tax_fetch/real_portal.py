@@ -609,6 +609,12 @@ def open_ais_statement(tab, log):
     download button that happens to carry "F.Y. 20xx-yy" could be clicked here by accident."""
     if fy_controls_present(tab):
         return True
+    # The 'AIS' tab right next to 'Instructions' is the one that leads to the year selector, and
+    # its data takes a few seconds. Try it first and give it time; the other 'AIS' links (the
+    # breadcrumb, the top menu, which goes back to Instructions) are only a fallback (run #95).
+    if show_ais_tab(tab, log) and _wait_until(tab, lambda: fy_controls_present(tab), 12):
+        log("  AIS statement view open; financial-year selector present")
+        return True
     for _ in range(6):
         try:
             found = tab.evaluate(_TAG_NEXT_AIS_JS)
@@ -1133,7 +1139,8 @@ def download_ais(tab, fmt, log, fy=None, ask_captcha=None, captcha_tries=3, assi
 
         # Never re-click a control the LLM chose; re-click the fixed button only.
         dl = await_download(tab, log, downloads, pages, ask_captcha=ask_captcha, captcha_tries=captcha_tries,
-                            timeout_s=AIS_DOWNLOAD_TIMEOUT_MS / 1000, reclick=reclick if button is not None else None)
+                            timeout_s=AIS_DOWNLOAD_TIMEOUT_MS / 1000, reclick=reclick if button is not None else None,
+                            fmt=fmt)
         if dl is not None:
             return dl
         log(dump_controls(tab))
@@ -1143,8 +1150,46 @@ def download_ais(tab, fmt, log, fy=None, ask_captcha=None, captcha_tries=3, assi
         tab.context.remove_listener("page", on_page)
 
 
+DOWNLOAD_ERROR_RE = re.compile(r"Unable to (generate|download|process)[^.\n]{0,120}\.?(?:\s*Please[^.\n]{0,120}\.?)?", I)
+# A large AIS is not downloaded at once: the portal queues it and delivers it later under
+# "Activity History" ("...request has been submitted successfully (Reference ID: ...). The
+# requested file will be available shortly under Activity History."). Waiting for an immediate
+# download is pointless; the agent reports it with the reference id instead (run #101).
+DOWNLOAD_QUEUED_RE = re.compile(
+    r"(?:request has been submitted successfully|will be available shortly under Activity History|"
+    r"Since the file is large)[^.\n]{0,160}(?:Reference ID\s*:?\s*(\d+))?", I)
+REFERENCE_ID_RE = re.compile(r"Reference ID\s*:?\s*(\d+)", I)
+
+
+def download_error(tab, fmt=None):
+    """The portal's refusal message for a download (shown in the download dialog), or None.
+
+    `fmt` is the format being fetched now ("PDF"/"JSON"): a message about the OTHER format is
+    ignored, so a stale "Unable to generate PDF... too large" left in the dialog is not mistaken
+    for a refusal of the JSON being fetched as a fallback (run #105)."""
+    m = DOWNLOAD_ERROR_RE.search(_body_text(tab, 1000))
+    if not m:
+        return None
+    msg = re.sub(r"\s+", " ", m.group(0)).strip()
+    other = {"JSON": "PDF", "PDF": "JSON"}.get((fmt or "").upper())
+    if other and re.search(rf"\b{other}\b", msg, I) and not re.search(rf"\b{fmt}\b", msg, I):
+        return None                                # this error is about the other format
+    return msg
+
+
+def download_queued(tab):
+    """(message, reference id) when the portal queued a large file for later delivery under
+    Activity History instead of downloading it now; (None, None) otherwise."""
+    text = _body_text(tab, 1500)
+    m = DOWNLOAD_QUEUED_RE.search(text)
+    if not m:
+        return None, None
+    ref = REFERENCE_ID_RE.search(text)
+    return re.sub(r"\s+", " ", m.group(0)).strip(), (ref.group(1) if ref else None)
+
+
 def await_download(tab, log, downloads, pages, *, ask_captcha=None, captcha_tries=3, timeout_s=180,
-                   reclick=None):
+                   reclick=None, fmt=None):
     """After a download click: wait for the file. A CAPTCHA goes to a person (ask_captcha) and
     is entered with ONE press of Proceed per answer; a plain OK confirmation is accepted;
     with no CAPTCHA and no file after 25 s, reclick() is called once. Returns the Download
@@ -1164,6 +1209,30 @@ def await_download(tab, log, downloads, pages, *, ask_captcha=None, captcha_trie
             except PWError:
                 pass
         pages.clear()
+
+        # The portal can refuse the file outright, e.g. "Unable to generate PDF as data is too
+        # large. Please go via AIS Utility." (run #100). It is shown in the open download dialog
+        # (reopened per year, so no stale message carries over); waiting the full 3 minutes and
+        # clicking again never helps. No download has started here (checked above), so raise.
+        # A CAPTCHA in progress takes precedence: only treat a refusal/queued message as final
+        # when no CAPTCHA box is up (so a stale PDF 'too large' message left over from a failed
+        # PDF attempt is not mistaken for a refusal of the JSON being fetched as a fallback).
+        if first_visible(tab, CAPTCHA_INPUTS) is None:
+            error = download_error(tab, fmt)
+            if error:
+                log(f"  the portal says: {error}")
+                too_large = re.search(r"too large", error, I)
+                raise PortalStop("ais_pdf_too_large" if too_large else "download_refused",
+                                 f"The portal refused the download: \"{error}\""
+                                 + (" Only the JSON (for the AIS Utility) is offered for this year." if too_large else ""))
+
+            queued, ref = download_queued(tab)
+            if queued:
+                log(f"  the portal queued the file for later: {queued}")
+                raise PortalStop("ais_queued",
+                                 "The AIS is too large to download at once; the portal queued it for later delivery"
+                                 + (f" (Reference ID {ref})" if ref else "")
+                                 + " under 'Activity History'. Fetch it again shortly, or open it with the AIS Utility.")
 
         box = first_visible(tab, CAPTCHA_INPUTS)
         if box is not None:

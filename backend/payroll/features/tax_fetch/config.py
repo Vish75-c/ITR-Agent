@@ -78,6 +78,11 @@ class AgentConfig:
     ais_docs: tuple = field(default_factory=lambda: tuple(
         d.strip().lower() for d in os.environ.get("TAX_FETCH_AIS_DOCS", "pdf").split(",")
         if d.strip().lower() in ("json", "pdf")) or ("pdf",))
+    # When the portal refuses the AIS PDF as "too large to generate", fall back to the JSON (the
+    # AIS Utility file) for that year, which asks for a CAPTCHA (a person, or OCR). The year is
+    # reported as "PDF too large; fetched the JSON instead". 0 = report the year as not fetched.
+    ais_json_if_pdf_too_large: bool = field(
+        default_factory=lambda: _env_bool("TAX_FETCH_AIS_JSON_IF_PDF_TOO_LARGE", True))
     # How many years to fetch when no single year is asked for: AIS = the newest N financial
     # years the portal lists (the running year included); filed returns = the newest N
     # assessment years (every return filed for them). 0 = all.

@@ -8,6 +8,7 @@ encrypted (base64) AIS JSON.
 """
 
 import base64
+import time
 
 import pytest
 
@@ -134,6 +135,13 @@ document.getElementById('open').onclick = () => { opened = true; document.getEle
 // The AIS PDF downloads straight away (no CAPTCHA). window.AIS_PDF_BROKEN: an HTML error page instead.
 document.getElementById('dp').onclick = () => {
   if (!opened) return;
+  if (window.AIS_PDF_TOO_LARGE === true) {     // live portal, large AIS (run #100): no file, an error
+    const err = document.createElement('div');
+    err.className = 'dlerr';
+    err.textContent = 'Error : Unable to generate PDF as data is too large. Please go via AIS Utility.';
+    document.getElementById('dp').parentElement.after(err);
+    return;
+  }
   const bad = window.AIS_PDF_BROKEN === true;
   const body = bad ? '<html>Service unavailable</html>' : Uint8Array.from(atob(AIS_PDF_B64), (ch) => ch.charCodeAt(0));
   const a = document.createElement('a');
@@ -142,6 +150,9 @@ document.getElementById('dp').onclick = () => {
 };
 document.getElementById('dj').onclick = () => {
   if (!opened) return;
+  if (window.AIS_PDF_ERROR_STICKY !== true) {
+    document.querySelectorAll('.dlerr').forEach((e) => e.remove());   // a new action clears the old error
+  }
   document.getElementById('cap').style.display = 'block';
 };
 document.getElementById('proceed').onclick = () => {
@@ -153,6 +164,14 @@ document.getElementById('proceed').onclick = () => {
     return;
   }
   document.getElementById('cap').style.display = 'none';
+  if (window.AIS_JSON_QUEUED === true) {   // large AIS: queued for later delivery (run #101)
+    const msg = document.createElement('div');
+    msg.textContent = 'Success : Since the file is large, your download request has been submitted '
+      + 'successfully (Reference ID: 212202615109881). The requested file will be available shortly '
+      + 'under Activity History.';
+    document.body.appendChild(msg);
+    return;
+  }
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([%(blob)r + fyTag], {type: 'application/json'}));
   a.download = 'ABCDE1234F_AIS.json'; document.body.appendChild(a); a.click();
@@ -298,6 +317,66 @@ def test_login_retries_ef500023_handles_dual_login_and_fetches_encrypted_ais(tmp
     assert saved.period == "FY2026-27"
     assert saved.details["encrypted"] is True
     stored = (tmp_path / "media" / PAN / "FY2026-27")
+    assert [p.read_text() for p in stored.glob("AIS_*.json")] == [ENCRYPTED_AIS]
+
+
+def test_large_ais_queued_for_activity_history_is_reported_not_waited_out(tmp_path):
+    # Run #101: the CAPTCHA is accepted but the portal queues the large file for later delivery
+    # under Activity History. The agent reports it (with the reference id) instead of waiting 3 min.
+    import time
+    person = Person("2CJFN")
+    agent = _agent(tmp_path, person)
+    t0 = time.monotonic()
+    try:
+        _route(agent, extra_html="<script>window.AIS_JSON_QUEUED = true;</script>")
+        agent.login(Credentials(PAN, "s3cret-Pass"))
+        with pytest.raises(AgentStopped) as e:
+            agent.fetch_ais()
+    finally:
+        agent.close()
+    assert e.value.code == "ais_queued" and "Activity History" in e.value.message
+    assert "212202615109881" in e.value.message            # the reference id is kept
+    assert time.monotonic() - t0 < 120                     # not the full 3-minute download wait
+    assert [k for k, _ in person.asked] == ["captcha"]     # the CAPTCHA was still answered by a person
+
+
+def test_json_fallback_ignores_the_stale_pdf_too_large_message(tmp_path):
+    # Run #105: on the live portal the "Unable to generate PDF... too large" message stays in the
+    # dialog while the JSON is fetched. The JSON fetch must not mistake that PDF-only error for a
+    # refusal of the JSON; it downloads the JSON.
+    person = Person("2CJFN")
+    agent = _agent(tmp_path, person, ais_docs=("pdf",))
+    try:
+        _route(agent, extra_html="<script>window.AIS_PDF_TOO_LARGE = true; "
+                                  "window.AIS_PDF_ERROR_STICKY = true;</script>")
+        agent.login(Credentials(PAN, "s3cret-Pass"))
+        saved = agent.fetch_ais()
+    finally:
+        agent.close()
+    assert saved.kind == "ais" and saved.details["encrypted"] is True   # the JSON was saved
+    assert [k for k, _ in person.asked] == ["captcha"]                  # one CAPTCHA, not refused twice
+    stored = tmp_path / "media" / PAN / "FY2026-27"
+    assert [p.read_text() for p in stored.glob("AIS_*.json")] == [ENCRYPTED_AIS]
+
+
+def test_ais_pdf_too_large_falls_back_to_the_json(tmp_path):
+    # Default AIS is the PDF (no CAPTCHA). When the portal refuses it as "too large to generate",
+    # the agent fetches the JSON (AIS Utility file) for that year instead, via a person's CAPTCHA.
+    person = Person("2CJFN")
+    agent = _agent(tmp_path, person, ais_docs=("pdf",))
+    try:
+        _route(agent, extra_html="<script>window.AIS_PDF_TOO_LARGE = true;</script>")
+        agent.login(Credentials(PAN, "s3cret-Pass"))
+        saved = agent.fetch_ais()
+    finally:
+        agent.close()
+    assert saved.kind == "ais" and saved.period == "FY2026-27"        # the JSON, not the PDF
+    assert saved.details["encrypted"] is True
+    assert [k for k, _ in person.asked] == ["captcha"]                # the JSON asked a person
+    details = " ".join(s["detail"] for s in agent.steps)
+    assert "too large" in details and "fetching the JSON" in details
+    assert any("PDF too large" in n for n in saved.notes)
+    stored = tmp_path / "media" / PAN / "FY2026-27"
     assert [p.read_text() for p in stored.glob("AIS_*.json")] == [ENCRYPTED_AIS]
 
 
@@ -660,6 +739,22 @@ def test_slow_statement_view_is_waited_for_not_left_through_the_top_menu(tmp_pat
     details = [s["detail"] for s in agent.steps if s["step"] == "select_fy"]
     assert result.years == ["2025-26", "2024-25"] and result.failed == [], details
     assert not any("(nav)" in d for d in details), details     # never left through the top menu
+
+
+def test_ais_pdf_too_large_is_reported_at_once_not_after_three_minutes(tmp_path):
+    # Fallback off here, to test the fast detection on its own (the fallback has its own test).
+    agent = _agent(tmp_path, Person(), ais_docs=("pdf",), ais_json_if_pdf_too_large=False)
+    t0 = time.monotonic()
+    try:
+        _route(agent, years=["2025-26", "2024-25"], extra_html="<script>window.AIS_PDF_TOO_LARGE = true;</script>")
+        agent.login(Credentials(PAN, "s3cret-Pass"))
+        with pytest.raises(AgentStopped) as e:          # every year refused: nothing saved, the run stops
+            agent.fetch_ais_all()
+    finally:
+        agent.close()
+    assert e.value.code == "ais_pdf_too_large" and "AIS Utility" in e.value.message
+    assert time.monotonic() - t0 < 90                    # not 2 x 3-minute waits
+    assert any("the portal says: Unable to generate PDF as data is too large" in s["detail"] for s in agent.steps)
 
 
 def test_claude_finds_the_year_tab_when_its_label_changed(tmp_path):
