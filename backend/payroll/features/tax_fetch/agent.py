@@ -652,7 +652,7 @@ class TaxPortalAgent:
         """Each AIS file of config.ais_docs for one year (the download dialog offers them side by
         side). The first is the year's main file: it fails the year. A later one (the PDF after
         the JSON) failing on its own is noted on the main file and the run carries on."""
-        docs = self.config.ais_docs or ("json",)
+        docs = self.config.ais_docs or ("pdf",)
         main = fetch_doc(docs[0], t0)
         for doc in docs[1:]:
             try:
@@ -666,12 +666,15 @@ class TaxPortalAgent:
         return main
 
     def fetch_ais_all(self, fy=None, on_saved=None):
-        """AIS for every financial year the portal offers (newest first), or only `fy`.
+        """AIS for the newest config.ais_years financial years the portal offers (0 = every
+        year; newest first), or only `fy`.
 
         on_saved(SavedFile) is called as each year is stored, so a later failure never loses
         it. A year that fails on its own (no file, CAPTCHA rejected, ...) is listed in
         result.failed and the next year is tried; a run-ending stop is raised as usual."""
         years = [fy] if fy else self._ais_years()
+        if not fy and years and self.config.ais_years:
+            years = years[:self.config.ais_years]
         result = AisResult(files=[], years=[], failed=[])
         if years is None:                      # live portal: no year selector found
             years = [None]
@@ -803,13 +806,15 @@ class TaxPortalAgent:
                            "(e-File > Income Tax Returns > View Filed Returns).",
                            known={"dashboard": menu, "ais": menu, "profile": menu})
 
-    def fetch_filed_returns(self, years=0, on_saved=None):
-        """Download the documents in config.return_docs (default: form, receipt and JSON) for every filed
-        return (or the newest `years`).
+    def fetch_filed_returns(self, years=None, on_saved=None):
+        """Download the documents in config.return_docs (default: form, receipt and JSON) for every
+        return filed for the newest `years` assessment years (None = config.return_years; 0 = all).
 
         Each file is checked against the card it came from (PAN and acknowledgement number)
         and stored under media/tax_fetch/<PAN>/AY<year>/. Identical files are not stored twice.
         """
+        if years is None:
+            years = self.config.return_years
         if not self._is_mock():
             return self._fetch_filed_returns_real(years, on_saved)
         if self._page_id() != "filed-returns" or self._has_dialog():
@@ -827,7 +832,10 @@ class TaxPortalAgent:
             self._record("read_returns", "ok", f"{len(cards)} returns: "
                          + ", ".join(f"AY {c['assessment_year']}" for c in cards))
 
-        chosen = cards[:years] if years else cards
+        # The newest `years` assessment years, with every return filed for them (an original
+        # and a revised return share one year), as on the live portal.
+        newest_ays = sorted({c["assessment_year"] for c in cards}, reverse=True)[:years] if years else None
+        chosen = [c for c in cards if newest_ays is None or c["assessment_year"] in newest_ays]
         files = []
         for card in chosen:
             ay, ack = card["assessment_year"], card["ack_no"]
@@ -855,10 +863,11 @@ class TaxPortalAgent:
                 files.append(saved)
                 if on_saved:
                     on_saved(saved, card)
+            self._form_from_json(card, files, pan, on_saved)
 
-        result = FiledReturnsResult(returns=cards, files=files, years=[c["assessment_year"] for c in chosen])
+        result = FiledReturnsResult(returns=cards, files=files, years=list(dict.fromkeys(c["assessment_year"] for c in chosen)))
         self._name_from_returns(result, pan)
-        self._record("done", "done", f"{len(chosen)} years, {len(files)} files "
+        self._record("done", "done", f"{len(result.years)} years, {len(files)} files "
                      f"({len(result.new_files)} new, {len(files) - len(result.new_files)} unchanged)")
         return result
 
@@ -1238,6 +1247,7 @@ class TaxPortalAgent:
                     files.append(saved)
                     if on_saved:
                         on_saved(saved, card)
+                self._form_from_json(card, files, pan, on_saved, failed)
                 # re-tag after each card: downloads can re-render the list
                 cards = real_portal.read_return_cards(page) or cards
             if years and len({c["assessment_year"] for c in all_cards}) >= years:
@@ -1288,6 +1298,56 @@ class TaxPortalAgent:
                     self._sensitive.append(name)
                 self._record("read_returns", "ok", f"Taxpayer name read from the filed ITR ({saved.period})")
                 return
+
+    def _form_from_json(self, card, files, pan, on_saved=None, failed=None):
+        """Build this filing's ITR PDF from its JSON (itr_pdf.py) instead of downloading the
+        portal's (~75-90 s). Reuses the PDF already built from the same JSON. A failure is noted
+        (in `failed` when given) and never stops the run: the receipt and JSON are saved."""
+        if not self.config.return_form_from_json:
+            return None
+        ay, ack = card["assessment_year"], card["ack_no"]
+        source = next((f for f in reversed(files)
+                       if f.kind == "itr_json" and f.details.get("ack_no") == ack), None)
+        if source is None:
+            return None
+        final = storage.return_path(self.config.media_dir, pan, ay, "form_json", card["itr_form"] or "ITR", ack)
+        details = {"ack_no": ack, "itr_form": card["itr_form"], "built_from": Path(source.path).name}
+        t0 = time.monotonic()
+        with self._step("check", f"AY {ay}: build the ITR PDF from the JSON"):
+            try:
+                if (final.exists() and storage.looks_complete(final, "form")
+                        and final.stat().st_mtime >= Path(source.path).stat().st_mtime):
+                    self._record("saved", "done", f"AY {ay}: {final.name} already built from this JSON")
+                    saved = SavedFile(kind="itr_form_json", pan=pan, period=f"AY{ay}", path=str(final),
+                                      size=final.stat().st_size, sha256=storage.sha256_of(final),
+                                      portal_filename=final.name, seconds=0.0, unchanged=True, details=details)
+                else:
+                    import json as _json
+                    from .itr_pdf import render_itr_pdf
+
+                    with open(source.path, encoding="utf-8") as fh:
+                        data = _json.load(fh)
+                    pdf = render_itr_pdf(data, ack_no=ack, filing_date=card.get("filing_date") or None,
+                                         itr_form=card["itr_form"] or None, assessment_year=ay)
+                    with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp:
+                        tmp.write(pdf)
+                    storage.store(tmp.name, final, self.config.media_dir)
+                    saved = SavedFile(kind="itr_form_json", pan=pan, period=f"AY{ay}", path=str(final),
+                                      size=len(pdf), sha256=storage.sha256_of(final), portal_filename=final.name,
+                                      seconds=round(time.monotonic() - t0, 2), details=details)
+                    self._record("saved", "done", f"{final.name} · {len(pdf)} bytes · built from "
+                                                  f"{details['built_from']} in {saved.seconds:.1f} s")
+            except Exception as e:              # a bad or unexpected JSON must not end the run
+                note = f"AY {ay} ITR PDF from JSON: {type(e).__name__}"
+                self._record("check", "ok", f"Could not build the ITR PDF from the JSON ({type(e).__name__}: "
+                                            f"{str(e)[:200]}); the receipt and JSON are saved")
+                if failed is not None:
+                    failed.append(note)
+                return None
+        files.append(saved)
+        if on_saved:
+            on_saved(saved, card)
+        return saved
 
     def _already_saved(self, card, doc, pan):
         """The stored copy of this filing's document, as an unchanged SavedFile, or None when it

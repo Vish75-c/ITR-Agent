@@ -70,6 +70,7 @@ def return_path(media_dir, pan, ay, doc, itr_form, ack_no):
         "form": f"ITR_{itr_form}_{ack_no}.pdf",
         "receipt": f"ITR-V_{ack_no}.pdf",
         "json": f"ITR_{itr_form}_{ack_no}.json",
+        "form_json": f"ITR_{itr_form}_{ack_no}_from-json.pdf",   # built here from the JSON (itr_pdf.py)
     }
     return folder / names[doc]
 

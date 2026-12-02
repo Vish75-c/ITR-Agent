@@ -78,6 +78,19 @@ through. To tune it on another site's images: `TesseractCaptchaReader(...).read_
 returns the reading with a confidence per character, and `mask_image(clean(png))` shows the
 cleaned image.
 
+### How many years, which files
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `TAX_FETCH_AIS_YEARS` | `3` | AIS: the newest 3 financial years the portal lists (the running year included); `0` = all |
+| `TAX_FETCH_AIS_DOCS` | `pdf` | AIS files per year: `pdf`, `json` or `json,pdf`. The PDF asks for no CAPTCHA on the live portal |
+| `TAX_FETCH_RETURN_YEARS` | `3` | Filed returns: the newest 3 assessment years, every return filed for them; `0` = all |
+| `TAX_FETCH_RETURN_DOCS` | `receipt,json` | Filed-return files downloaded per return; add `form` for the portal's own ITR PDF (~75-90 s and ~25 MB each) |
+| `TAX_FETCH_RETURN_FORM_FROM_JSON` | `1` | Build the ITR PDF from the downloaded JSON instead (~1 s; see below) |
+
+Picking one AIS year in the staff app fetches only that year. With the PDF only, the AIS view lists
+each year's PDF but has no salary/TDS tables (those come from the JSON).
+
 ### Filed returns
 
 `fetch_filed_returns(years=3)` returns a `FiledReturnsResult`: the cards it read (assessment year,
@@ -90,6 +103,16 @@ ITR form, filing type, filing date, acknowledgement number, status), the `SavedF
 | Download JSON | `AY<year>/ITR_<form>_<ack-no>.json` | valid JSON; `pan`, `ack_no`, `assessment_year` match the card |
 
 A CAPTCHA is solved whenever the portal shows one (by default only for Download JSON).
+
+**The ITR PDF is built from the JSON.** The portal's "Download Form" takes ~75-90 s per filing
+(a ~25 MB PDF), so by default only the Receipt (ITR-V) and JSON are downloaded (~1 s each) and
+[itr_pdf.py](itr_pdf.py) lays the JSON out as a PDF in well under a second:
+`AY<year>/ITR_<form>_<ack-no>_from-json.pdf` (file kind `itr_form_json`, "ITR (from JSON)" in the
+staff app). It has a header (form, AY, acknowledgement number, filing date, name, PAN), one section
+per part of the return in the form's order, lists such as Schedule 112A as tables, and only filled-in
+fields. Every page says it was generated from the JSON and is **not the portal's copy**; the ITR-V
+stays the official acknowledgement. It works for every ITR form without per-form code. It is rebuilt
+only when a new JSON is saved, and a JSON it cannot lay out is noted on the run without stopping it.
 
 **Unchanged files are not stored twice.** Before saving, the file's SHA-256 is compared with every
 version already in the folder. Identical → nothing written (`SavedFile.unchanged = True`, path of the

@@ -1937,7 +1937,18 @@ def download_return_doc(page, card, doc, log, *, ask_captcha=None, captcha_tries
                 pass
             log(f"  A.Y. {card['assessment_year']}: {label}")
             _click(btn)
-            reclick = lambda: _click(btn) if _visible(btn) else None
+
+            def reclick():
+                # The first click usually did start the download (a large Form PDF can take a
+                # minute or more), so a second click that fails must not end the run: scroll the
+                # button back into view, and if it still cannot be clicked keep waiting for the file.
+                if not _visible(btn):
+                    return
+                try:
+                    btn.scroll_into_view_if_needed(timeout=3000)
+                    _click(btn)
+                except PWError as e:
+                    log(f"  could not press {label} again ({str(e).splitlines()[0][:80]}); still waiting for the file")
         else:
             goal = (f"On View Filed Returns, press '{label}' for the return of A.Y. {card['assessment_year']} "
                     f"({card.get('itr_form') or 'ITR'}). Only that one button.")

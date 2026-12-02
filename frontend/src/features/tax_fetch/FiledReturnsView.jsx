@@ -4,7 +4,14 @@ import { Alert, Empty, LoadError, Loading, TableScroll } from '../../components/
 import { day, when } from '../../format'
 import { usePoll } from '../../hooks'
 
-const documents = [['itr_form', 'Filed ITR'], ['itr_receipt', 'ITR-V'], ['itr_json', 'JSON']]
+// itr_form: the portal's own ITR PDF (only when TAX_FETCH_RETURN_DOCS includes form);
+// itr_form_json: the ITR PDF built here from the JSON, marked inside as not the portal's copy.
+const documents = [
+  ['itr_form', 'Filed ITR', 'The ITR PDF downloaded from the portal'],
+  ['itr_form_json', 'ITR (from JSON)', 'Built from the filed JSON. Not the portal\'s copy; the ITR-V is the official acknowledgement'],
+  ['itr_receipt', 'ITR-V', 'The ITR-V acknowledgement downloaded from the portal'],
+  ['itr_json', 'JSON', 'The filed return data downloaded from the portal'],
+]
 
 function ReturnFiles({ files, year }) {
   if (!files.length) return <span className="muted">No files downloaded</span>
@@ -15,14 +22,14 @@ function ReturnFiles({ files, year }) {
   return (
     <>
       <div className="doc-buttons">
-        {documents.map(([kind, label]) => {
+        {documents.map(([kind, label, about]) => {
           const versions = files.filter((file) => file.kind === kind)
             .sort((a, b) => b.downloaded_at.localeCompare(a.downloaded_at))
           const [file] = versions
           if (!file) return null
 
           return (
-            <a key={kind} className="btn btn-sm" href={file.download_url} title={file.filename}
+            <a key={kind} className="btn btn-sm" href={file.download_url} title={about + ' · ' + file.filename}
                aria-label={'Download ' + label + ' for AY ' + year}>
               <Icon name="download" size={15} /> {label}
               {versions.length > 1 && <span className="versions">v{versions.length}</span>}

@@ -72,7 +72,8 @@ def main(argv=None):
     fetch.add_argument("--fy", help='one financial year, e.g. 2024-25 (default: every year)')
     returns = sub.add_parser("fetch-returns", parents=[common],
                              help="log in and download Form, Receipt and JSON for each filed return")
-    returns.add_argument("--years", type=int, default=0, help="newest N years; default 0 = every return")
+    returns.add_argument("--years", type=int, default=None,
+                         help="newest N assessment years; default TAX_FETCH_RETURN_YEARS (3); 0 = every return")
     args = parser.parse_args(argv)
 
     password = os.environ.get("TAX_FETCH_PASSWORD") or getpass.getpass(f"Portal password for {args.pan}: ")

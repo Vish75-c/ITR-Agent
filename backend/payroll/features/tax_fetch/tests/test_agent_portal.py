@@ -261,11 +261,13 @@ def test_fetch_ais_unknown_year(tmp_path):
 # ------------------------------------------------------- phase 5b: filed returns
 
 def fetch_returns(pan, tmp_path, years=3, navigator=None, media=None, navigation="fixed",
-                  docs=("form", "receipt", "json"), skip_saved=True):
-    """docs: all three (also the default). skip_saved=False always downloads, even when a copy is saved."""
+                  docs=("form", "receipt", "json"), skip_saved=True, form_from_json=False):
+    """docs: the portal's three documents (the default is receipt + JSON, with the ITR PDF built
+    from the JSON: form_from_json=True). skip_saved=False always downloads, even when a copy is saved."""
     media = media or tmp_path / "media"
     config = AgentConfig(portal_url=PORTAL, screenshot_dir=tmp_path / "screens", media_dir=media,
-                         navigation=navigation, return_docs=docs, skip_saved_returns=skip_saved, ais_docs=("json",))
+                         navigation=navigation, return_docs=docs, skip_saved_returns=skip_saved, ais_docs=("json",),
+                         return_form_from_json=form_from_json)
     with TaxPortalAgent(config, navigator=navigator) as agent:
         agent.login(Credentials(pan, PASSWORD))
         return agent, agent.fetch_filed_returns(years)
@@ -302,6 +304,30 @@ def test_second_fetch_stores_nothing_new_and_revision_is_versioned(tmp_path):
     new = [f for f in third.new_files]
     assert len(new) == 1 and new[0].path.endswith("_v2.json")
     assert os.path.exists(stored_json)  # the old version is kept
+
+
+def test_fetch_returns_default_builds_the_itr_pdf_from_the_json(tmp_path):
+    media = tmp_path / "media"
+    agent, res = fetch_returns("ABCDE1234F", tmp_path, docs=AgentConfig().return_docs, form_from_json=True,
+                               media=media)
+    assert AgentConfig().return_docs == ("receipt", "json") and AgentConfig().return_form_from_json
+    assert [f.kind for f in res.files] == ["itr_receipt", "itr_json", "itr_form_json"] * 3
+    assert not any("Download Form" in s["detail"] for s in agent.steps)          # never asked the portal
+    for card in res.returns:
+        folder = media / "ABCDE1234F" / f"AY{card['assessment_year']}"
+        ack, form = card["ack_no"], card["itr_form"]
+        assert sorted(p.name for p in folder.iterdir()) == sorted(
+            [f"ITR-V_{ack}.pdf", f"ITR_{form}_{ack}.json", f"ITR_{form}_{ack}_from-json.pdf"])
+        pdf = (folder / f"ITR_{form}_{ack}_from-json.pdf").read_bytes()
+        assert pdf[:5] == b"%PDF-" and (folder / f"ITR_{form}_{ack}_from-json.pdf").stat().st_mode & 0o777 == 0o600
+    built = [f for f in res.files if f.kind == "itr_form_json"]
+    assert all(f.details["built_from"].endswith(".json") and not f.unchanged for f in built)
+
+    # Again: everything is already saved, the PDFs are reused (not rebuilt).
+    time.sleep(2)
+    _, again = fetch_returns("ABCDE1234F", tmp_path, docs=AgentConfig().return_docs, form_from_json=True,
+                             media=media)
+    assert len(again.files) == 9 and again.new_files == []
 
 
 def test_fetch_returns_newest_year_only(tmp_path):
@@ -366,7 +392,8 @@ def test_llm_navigation_filed_returns_through_hover_menus(tmp_path):
     # the LLM is told which menu is already open, and what it did before
     last = nav.calls[-1]
     assert any(e.menu_open for e in last["elements"]) and len(last["history"]) == 2
-    assert [f.kind for f in res.files] == ["itr_form", "itr_receipt", "itr_json"]   # default: all three
+    # default: receipt and JSON from the portal, the ITR PDF built from the JSON
+    assert [f.kind for f in res.files] == ["itr_receipt", "itr_json", "itr_form_json"]
 
 
 def test_llm_navigation_without_llm_falls_back_to_fixed_route(tmp_path):

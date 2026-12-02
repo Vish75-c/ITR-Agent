@@ -98,7 +98,7 @@ class FetchRunCreateSerializer(serializers.Serializer):
     customer = serializers.PrimaryKeyRelatedField(queryset=TaxCustomer.objects.all())
     kind = serializers.ChoiceField(choices=FetchRun.Kind.choices)
     fy = serializers.RegexField(r"^\d{4}-\d{2}$", required=False, allow_null=True)
-    years = serializers.IntegerField(required=False, min_value=0, max_value=50, default=0)  # 0 = all
+    years = serializers.IntegerField(required=False, min_value=0, max_value=50, default=0)  # 0 = TAX_FETCH_RETURN_YEARS (3)
 
 
 class FetchedFileSerializer(serializers.ModelSerializer):

@@ -3,7 +3,8 @@ import { useNavigate } from 'react-router-dom'
 import { api } from '../../api'
 import Icon from '../../components/Icon'
 
-// The AIS picker offers three completed April–March financial years, plus all years.
+// The AIS picker offers three completed April–March financial years, plus the default:
+// the newest 3 years the portal lists (TAX_FETCH_AIS_YEARS), as PDF (TAX_FETCH_AIS_DOCS).
 function recentFinancialYears() {
   const now = new Date()
   const lastComplete = now.getMonth() >= 3 ? now.getFullYear() - 1 : now.getFullYear() - 2
@@ -38,7 +39,7 @@ export default function FetchButtons({ customer, compact = false, onError }) {
     <div className={'fetch-buttons' + (compact ? ' fetch-compact' : '')}>
       {!compact && (
         <select aria-label="Financial year for AIS" value={fy} onChange={(e) => setFy(e.target.value)} disabled={disabled}>
-          <option value="">All AIS years</option>
+          <option value="">Latest 3 AIS years</option>
           {recentFinancialYears().map((year) => <option key={year} value={year}>FY {year}</option>)}
         </select>
       )}

@@ -35,7 +35,8 @@ STAGE_FOR_STEP = {
     "check": FetchRun.Stage.CHECKING, "saved": FetchRun.Stage.CHECKING,
 }
 FILE_KIND = {"ais": FetchedFile.Kind.AIS, "ais_pdf": FetchedFile.Kind.AIS_PDF, "itr_form": FetchedFile.Kind.ITR_FORM,
-             "itr_receipt": FetchedFile.Kind.ITR_RECEIPT, "itr_json": FetchedFile.Kind.ITR_JSON}
+             "itr_receipt": FetchedFile.Kind.ITR_RECEIPT, "itr_json": FetchedFile.Kind.ITR_JSON,
+             "itr_form_json": FetchedFile.Kind.ITR_FORM_JSON}
 # A failed login is never retried automatically (plan: section 8).
 BLOCKING_CODES = {"wrong_password", "account_locked", "unknown_pan"}
 
@@ -101,7 +102,7 @@ class RunExecutor:
                 if agent.portal_name:
                     self.db(services.sync_name_from_portal, customer, agent.portal_name)
                 if run.kind == FetchRun.Kind.AIS:
-                    # Every financial year (or the one asked for); each file is recorded as it is
+                    # The newest TAX_FETCH_AIS_YEARS years (or the one asked for); each file is recorded as it is
                     # saved, so a later failure or stop never loses the years already fetched.
                     result = agent.fetch_ais_all(
                         run.params.get("fy"),
@@ -109,13 +110,14 @@ class RunExecutor:
                     summary = {"years": result.years, "files": len(result.files), "new": len(result.new_files),
                                "unchanged": len(result.files) - len(result.new_files), "failed": result.failed}
                 else:
-                    # Every return (0) or the newest N; each card and file is recorded as it is
-                    # saved, so a later failure or stop never loses what was already fetched.
+                    # The newest N assessment years (N from the request, else TAX_FETCH_RETURN_YEARS);
+                    # each card and file is recorded as it is saved, so a later failure or stop
+                    # never loses what was already fetched.
                     def saved_return(saved, card):
                         rows = self.db(self._record_returns, run, customer, [card])
                         self.db(self._record_file, run, customer, saved, rows.get(card["ack_no"]))
 
-                    result = agent.fetch_filed_returns(run.params.get("years") or 0, on_saved=saved_return)
+                    result = agent.fetch_filed_returns(run.params.get("years") or None, on_saved=saved_return)
                     self.db(self._record_returns, run, customer, result.returns)     # cards with no files too
                     summary = {"years": result.years, "files": len(result.files), "new": len(result.new_files),
                                "unchanged": len(result.files) - len(result.new_files)}

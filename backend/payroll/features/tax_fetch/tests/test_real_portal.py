@@ -249,12 +249,12 @@ def _claude_saw(claude):
     return " ".join(t + " ".join(e.text + " ".join(e.options) for e in els) for _, t, els in claude.calls)
 
 
-def _agent(tmp_path, person=None, navigator=None, ais_docs=("json",)):
+def _agent(tmp_path, person=None, navigator=None, ais_docs=("json",), **cfg):
     # JSON only: these tests are about the route; all three documents are covered by
     # test_filed_returns_all_three_documents_when_configured.
     config = AgentConfig(portal_url=LOGIN_URL, headless=True, media_dir=tmp_path / "media",
                          screenshot_dir=tmp_path / "screens", stealth=False, return_docs=("json",),
-                         ais_docs=ais_docs)
+                         ais_docs=ais_docs, **cfg)
     agent = TaxPortalAgent(config, ask_human=person, navigator=navigator)
     agent.start()
     return agent
@@ -591,6 +591,33 @@ def test_fetch_ais_all_years_one_captcha_each(tmp_path):
         assert len(list((tmp_path / "media" / PAN / f"FY{fy}").glob("AIS_*.json"))) == 1
 
 
+def test_fetch_ais_all_takes_the_newest_three_years_as_pdf_without_a_captcha(tmp_path):
+    person = Person()                                   # must never be asked
+    agent = _agent(tmp_path, person, ais_docs=AgentConfig().ais_docs)   # the default: PDF only
+    try:
+        _route(agent, years=["2026-27", "2025-26", "2024-25", "2023-24"])
+        agent.login(Credentials(PAN, "s3cret-Pass"))
+        result = agent.fetch_ais_all()
+    finally:
+        agent.close()
+    assert AgentConfig().ais_docs == ("pdf",) and AgentConfig().ais_years == 3
+    assert result.years == ["2026-27", "2025-26", "2024-25"] and result.failed == []
+    assert [f.kind for f in result.files] == ["ais_pdf"] * 3
+    assert person.asked == []                           # the PDF asks for no CAPTCHA
+    assert not (tmp_path / "media" / PAN / "FY2023-24").exists()
+
+
+def test_fetch_ais_all_years_when_set_to_zero(tmp_path):
+    agent = _agent(tmp_path, Person("2CJFN", "2CJFN", "2CJFN", "2CJFN"), ais_years=0)
+    try:
+        _route(agent, years=["2026-27", "2025-26", "2024-25", "2023-24"])
+        agent.login(Credentials(PAN, "s3cret-Pass"))
+        result = agent.fetch_ais_all()
+    finally:
+        agent.close()
+    assert result.years == ["2026-27", "2025-26", "2024-25", "2023-24"]
+
+
 def test_download_and_years_only_on_the_ais_tab_next_to_instructions(tmp_path):
     person = Person("2CJFN", "2CJFN")
     agent = _agent(tmp_path, person)
@@ -630,6 +657,19 @@ def test_fetch_ais_all_without_a_year_selector_saves_the_shown_year_and_says_so(
     assert any("text that looks like a year" in s["detail"] for s in agent.steps)
 
 
+def test_filed_returns_default_is_the_configured_newest_years(tmp_path):
+    assert AgentConfig().return_years == 3
+    agent = _agent(tmp_path, return_years=2)
+    try:
+        _route(agent)
+        agent.login(Credentials(PAN, "s3cret-Pass"))
+        result = agent.fetch_filed_returns()            # no count given: config.return_years
+    finally:
+        agent.close()
+    assert result.years == ["2026-27", "2025-26"]
+    assert not (tmp_path / "media" / PAN / "AY2024-25").exists()
+
+
 def test_filed_returns_fixed_route_fetches_every_return(tmp_path):
     claude = ScriptedClaude(pick="e-File")
     agent = _agent(tmp_path, navigator=claude)
@@ -643,16 +683,19 @@ def test_filed_returns_fixed_route_fetches_every_return(tmp_path):
     assert result.years == ["2026-27", "2025-26", "2024-25"]          # View More pressed for the older one
     assert [(c["assessment_year"], c["itr_form"], c["ack_no"], c["filing_date"]) for c in result.returns][:1] == \
         [("2026-27", "ITR-2", "414818620120726", "2026-07-12")]
-    # Only the JSON (set in _agent): 2026-27 and 2025-26; 2024-25 offers none, which is noted, not a failure.
-    assert [f.kind for f in result.files] == ["itr_json", "itr_json"] and result.failed == []
+    # Only the JSON (set in _agent), each with the ITR PDF built from it: 2026-27 and 2025-26;
+    # 2024-25 offers no JSON, which is noted, not a failure.
+    assert [f.kind for f in result.files] == ["itr_json", "itr_form_json"] * 2 and result.failed == []
     assert any(s["status"] == "skipped" and "2024-25" in s["detail"] for s in agent.steps)
     ay = tmp_path / "media" / PAN / "AY2026-27"
-    assert sorted(p.name for p in ay.iterdir()) == ["ITR_ITR-2_414818620120726.json"]
+    assert sorted(p.name for p in ay.iterdir()) == ["ITR_ITR-2_414818620120726.json",
+                                                     "ITR_ITR-2_414818620120726_from-json.pdf"]
 
 
 def test_filed_returns_all_three_documents_when_configured(tmp_path):
     agent = _agent(tmp_path)
     agent.config.return_docs = ("form", "receipt", "json")
+    agent.config.return_form_from_json = False          # the portal's own ITR PDF instead
     try:
         _route(agent)
         agent.login(Credentials(PAN, "s3cret-Pass"))

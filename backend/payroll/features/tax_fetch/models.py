@@ -217,6 +217,7 @@ class FetchedFile(models.Model):
         ITR_FORM = "itr_form", "Filed ITR (PDF)"
         ITR_RECEIPT = "itr_receipt", "ITR-V receipt (PDF)"
         ITR_JSON = "itr_json", "Filed return data (JSON)"
+        ITR_FORM_JSON = "itr_form_json", "Filed ITR (PDF built from the JSON)"
 
     customer = models.ForeignKey(TaxCustomer, on_delete=models.CASCADE, related_name="files")
     run = models.ForeignKey(FetchRun, null=True, blank=True, on_delete=models.SET_NULL, related_name="files")

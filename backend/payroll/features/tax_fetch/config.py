@@ -62,17 +62,27 @@ class AgentConfig:
     # handshake, not a password check: taxdocs-django sees it on the first submit and gets in
     # on the slower second one. Only EF500023 is retried; a wrong password never is.
     auth_retries: int = field(default_factory=lambda: int(os.environ.get("TAX_FETCH_AUTH_RETRIES", "2")))
-    # Which documents to fetch for each filed return: form (the ITR PDF), receipt (the ITR-V
-    # PDF), json (the ITR data). Default: all three. TAX_FETCH_RETURN_DOCS=json for the JSON only.
+    # Which documents to download for each filed return: receipt (the ITR-V PDF), json (the ITR
+    # data), form (the portal's ITR PDF: ~75-90 s and ~25 MB each, so not by default).
+    # Default: receipt,json. Add form to also keep the portal's own copy.
     return_docs: tuple = field(default_factory=lambda: tuple(
-        d.strip().lower() for d in os.environ.get("TAX_FETCH_RETURN_DOCS", "form,receipt,json").split(",") if d.strip()))
+        d.strip().lower() for d in os.environ.get("TAX_FETCH_RETURN_DOCS", "receipt,json").split(",") if d.strip()))
+    # Build the ITR PDF from the downloaded JSON (itr_pdf.py, ~1 s) instead of waiting for the
+    # portal's. Saved as AY<year>/ITR_<form>_<ack>_from-json.pdf, marked as not the portal's copy.
+    return_form_from_json: bool = field(default_factory=lambda: _env_bool("TAX_FETCH_RETURN_FORM_FROM_JSON", True))
     # Which AIS files to fetch for each financial year, in this order: json (the AIS Utility
     # file) and/or pdf (the printable statement). The first is the year's main file: if it
     # fails the year counts as not fetched; a later one failing is only noted.
-    # Default: both. TAX_FETCH_AIS_DOCS=json for the JSON only.
+    # Default: the PDF only (no CAPTCHA on the live portal, so it is much faster).
+    # TAX_FETCH_AIS_DOCS=json,pdf for both, json for the JSON only.
     ais_docs: tuple = field(default_factory=lambda: tuple(
-        d.strip().lower() for d in os.environ.get("TAX_FETCH_AIS_DOCS", "json,pdf").split(",")
-        if d.strip().lower() in ("json", "pdf")) or ("json",))
+        d.strip().lower() for d in os.environ.get("TAX_FETCH_AIS_DOCS", "pdf").split(",")
+        if d.strip().lower() in ("json", "pdf")) or ("pdf",))
+    # How many years to fetch when no single year is asked for: AIS = the newest N financial
+    # years the portal lists (the running year included); filed returns = the newest N
+    # assessment years (every return filed for them). 0 = all.
+    ais_years: int = field(default_factory=lambda: int(os.environ.get("TAX_FETCH_AIS_YEARS", "3") or 0))
+    return_years: int = field(default_factory=lambda: int(os.environ.get("TAX_FETCH_RETURN_YEARS", "3") or 0))
     # Skip a filed return's document when it is already saved and looks complete (a filing's
     # Form / Receipt / JSON never change once it has an acknowledgement number). 0 = always download.
     skip_saved_returns: bool = field(default_factory=lambda: _env_bool("TAX_FETCH_SKIP_SAVED_RETURNS", True))

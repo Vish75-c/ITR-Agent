@@ -233,15 +233,18 @@ def test_worker_ais_all_years(pace):
 @pytest.mark.django_db(transaction=True)
 def test_worker_filed_returns_all_by_default(pace):
     c = customer("CDEPK9012M", "Rohan Kapoor")
-    run = services.request_run(c, "filed_returns")             # no count: every filed return
+    run = services.request_run(c, "filed_returns")             # no count: the newest 3 years (2 here)
     assert run.params == {"years": 0}
     run_worker_once()
     run.refresh_from_db()
     assert run.status == "done", run.error_message
     returns = FiledReturn.objects.filter(customer=c).count()
     assert returns == 2 and len(run.summary["years"]) == returns
-    assert FetchedFile.objects.filter(customer=c).count() == 3 * returns      # form, receipt and JSON of each (default)
-    assert set(FetchedFile.objects.filter(customer=c).values_list("kind", flat=True)) == {"itr_form", "itr_receipt", "itr_json"}
+    # Default: receipt and JSON from the portal, the ITR PDF built from the JSON.
+    assert FetchedFile.objects.filter(customer=c).count() == 3 * returns
+    assert set(FetchedFile.objects.filter(customer=c).values_list("kind", flat=True)) == \
+        {"itr_receipt", "itr_json", "itr_form_json"}
+    assert all(f.filed_return_id for f in FetchedFile.objects.filter(customer=c))   # linked to its return
 
 
 @needs_portal
