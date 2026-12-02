@@ -29,5 +29,5 @@ export function stageTimes(run) {
   return times
 }
 
-export const KIND_LABEL = { ais: 'AIS', filed_returns: 'Filed returns' }
+export const KIND_LABEL = { ais: 'AIS', filed_returns: 'Filed returns', both: 'AIS + filed returns' }
 export const ACTIVE = ['queued', 'running', 'needs_you']

@@ -155,7 +155,12 @@ def request_run(customer, kind, *, actor=None, fy=None, years=0):
                            "Update the password before trying again.")
     if kind not in FetchRun.Kind.values:
         raise ServiceError("bad_kind", f"Unknown run kind {kind!r}.")
-    params = {"fy": fy} if kind == FetchRun.Kind.AIS else {"years": int(years)}
+    if kind == FetchRun.Kind.AIS:
+        params = {"fy": fy}
+    elif kind == FetchRun.Kind.FILED_RETURNS:
+        params = {"years": int(years)}
+    else:                                       # both: AIS (by year) and filed returns (by year)
+        params = {"fy": fy, "years": int(years)}
     with transaction.atomic():
         # One active run per taxpayer: two browsers logging in at once looks like an attack.
         TaxCustomer.objects.select_for_update().get(pk=customer.pk)

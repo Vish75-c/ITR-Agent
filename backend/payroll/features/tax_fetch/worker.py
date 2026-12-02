@@ -101,28 +101,39 @@ class RunExecutor:
                 agent.login(Credentials(customer.pan, password))
                 if agent.portal_name:
                     self.db(services.sync_name_from_portal, customer, agent.portal_name)
-                if run.kind == FetchRun.Kind.AIS:
-                    # The newest TAX_FETCH_AIS_YEARS years (or the one asked for); each file is recorded as it is
-                    # saved, so a later failure or stop never loses the years already fetched.
+                def do_ais():
+                    # The newest TAX_FETCH_AIS_YEARS years (or the one asked for); each file is
+                    # recorded as it is saved, so a later failure never loses the years fetched.
                     result = agent.fetch_ais_all(
                         run.params.get("fy"),
                         on_saved=lambda saved: self.db(self._record_file, run, customer, saved, None))
-                    summary = {"years": result.years, "files": len(result.files), "new": len(result.new_files),
-                               "unchanged": len(result.files) - len(result.new_files), "failed": result.failed}
-                else:
+                    return {"years": result.years, "files": len(result.files), "new": len(result.new_files),
+                            "unchanged": len(result.files) - len(result.new_files), "failed": result.failed}
+
+                def do_returns():
                     # The newest N assessment years (N from the request, else TAX_FETCH_RETURN_YEARS);
-                    # each card and file is recorded as it is saved, so a later failure or stop
-                    # never loses what was already fetched.
+                    # each card and file is recorded as it is saved.
                     def saved_return(saved, card):
                         rows = self.db(self._record_returns, run, customer, [card])
                         self.db(self._record_file, run, customer, saved, rows.get(card["ack_no"]))
 
                     result = agent.fetch_filed_returns(run.params.get("years") or None, on_saved=saved_return)
                     self.db(self._record_returns, run, customer, result.returns)     # cards with no files too
-                    summary = {"years": result.years, "files": len(result.files), "new": len(result.new_files),
-                               "unchanged": len(result.files) - len(result.new_files)}
+                    s = {"years": result.years, "files": len(result.files), "new": len(result.new_files),
+                         "unchanged": len(result.files) - len(result.new_files)}
                     if result.failed:
-                        summary["failed"] = result.failed
+                        s["failed"] = result.failed
+                    return s
+
+                if run.kind == FetchRun.Kind.AIS:
+                    summary = do_ais()
+                elif run.kind == FetchRun.Kind.FILED_RETURNS:
+                    summary = do_returns()
+                else:
+                    # Combined: one login, both fetches, in the same browser session (saves the
+                    # second login). Each half is independent — one failing (except a dead
+                    # session) does not stop the other, and both results are kept.
+                    summary = self._fetch_both(run, agent, do_ais, do_returns)
                 if agent.portal_name:   # the live portal may only show the name on the AIS tab
                     self.db(services.sync_name_from_portal, customer, agent.portal_name)
         except AgentStopped as e:
@@ -137,6 +148,32 @@ class RunExecutor:
         missed = summary.get("failed") or []
         return self._finish(run, FetchRun.Status.DONE, summary=summary, llm_calls=agent.llm_steps,
                             error_message=("Not fetched: " + "; ".join(missed)) if missed else "")
+
+    # Codes that mean the browser/session is gone: the other half of a combined run can't run
+    # either, so the whole run stops. Anything else is section-local and the other half proceeds.
+    SESSION_FATAL = {"browser_error", "session_expired", "portal_unreachable", "rate_limited"}
+
+    def _fetch_both(self, run, agent, do_ais, do_returns):
+        """AIS then filed returns in one logged-in session. One half failing (short of a dead
+        session) does not stop the other; both results are recorded under this run."""
+        sections = {}
+        for name, fn in (("ais", do_ais), ("filed_returns", do_returns)):
+            try:
+                sections[name] = fn()
+            except AgentStopped as e:
+                if e.code in self.SESSION_FATAL:
+                    raise                        # the session is gone; the other half can't run
+                label = "AIS" if name == "ais" else "filed returns"
+                agent._record("done", "done", f"{label} could not be fetched ({e.code}: {e.message}); "
+                                              "the other fetch still ran.")
+                sections[name] = {"years": [], "files": 0, "new": 0, "unchanged": 0,
+                                  "failed": [f"{label}: {e.code}"], "error": e.code}
+        files = sum(s.get("files", 0) for s in sections.values())
+        new = sum(s.get("new", 0) for s in sections.values())
+        failed = [f for s in sections.values() for f in (s.get("failed") or [])]
+        years = (sections["ais"].get("years") or []) + (sections["filed_returns"].get("years") or [])
+        return {"years": years, "files": files, "new": new, "unchanged": files - new,
+                "failed": failed, "ais": sections["ais"], "filed_returns": sections["filed_returns"]}
 
     # ------------------------------------------------------------ DB-thread work
 

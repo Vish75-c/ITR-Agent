@@ -612,7 +612,7 @@ def open_ais_statement(tab, log):
     # The 'AIS' tab right next to 'Instructions' is the one that leads to the year selector, and
     # its data takes a few seconds. Try it first and give it time; the other 'AIS' links (the
     # breadcrumb, the top menu, which goes back to Instructions) are only a fallback (run #95).
-    if show_ais_tab(tab, log) and _wait_until(tab, lambda: fy_controls_present(tab), 12):
+    if show_ais_tab(tab, log) and _wait_until(tab, lambda: fy_controls_present(tab), 6):
         log("  AIS statement view open; financial-year selector present")
         return True
     for _ in range(6):
@@ -629,15 +629,15 @@ def open_ais_statement(tab, log):
                 pick.click(timeout=8000)
             except PWError:
                 pass
-            _settle(tab, 15000, 300)
         try:
             tab.evaluate(_MARK_AIS_TRIED_JS)        # don't click the same control twice
         except PWError:
             pass
-        # The statement view draws its year selector a few seconds after the tab opens. Checking
-        # once moved on to the top-menu 'AIS' link, which goes back to Instructions; so keep
-        # looking: longer after the content tab (the one that leads there), briefly after others.
-        if _wait_until(tab, lambda: fy_controls_present(tab), 12 if "(tab)" in str(found) else 4):
+        # The year selector appears a moment after the right view opens: poll for it, rather than
+        # waiting for network idle. The AIS SPA long-polls, so network never goes idle and the old
+        # _settle burned ~12 s on every candidate (run #109). Give the content tab the most time;
+        # the top-menu 'AIS' link goes back to Instructions and is only a quick fallback.
+        if _wait_until(tab, lambda: fy_controls_present(tab), 8 if "(tab)" in str(found) else 3, step_ms=250):
             log("  AIS statement view open; financial-year selector present")
             return True
     return False
@@ -1535,14 +1535,11 @@ def show_ais_tab(tab, log):
     except PWError as e:
         log("  could not open it: " + _short(e))
         return False
-    _settle(tab, 30000, 3000)
-    # Its data loads after the tab switch; wait for a year or a download button to show.
-    try:
-        tab.wait_for_function("""() => /20\\d{2}\\s*-\\s*(?:20)?\\d{2}/.test(document.body.innerText)
-                                   || [...document.querySelectorAll('button')]
-                                        .some((b) => /download/i.test(b.innerText || ''))""", timeout=20000)
-    except PWTimeout:
-        pass
+    # Its data loads a moment after the tab switch; poll for a year or a download button to show,
+    # rather than waiting for network idle (the AIS SPA long-polls and never goes idle).
+    _wait_until(tab, lambda: bool(
+        re.search(r"20\d{2}\s*-\s*(?:20)?\d{2}", _body_text(tab, 800))
+        or _visible(tab.get_by_role("button", name=re.compile(r"download", I)).first)), 8, step_ms=250)
     log("  AIS tab: " + tab.url.split("?")[0])
     return True
 

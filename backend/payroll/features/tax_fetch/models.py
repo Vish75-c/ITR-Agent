@@ -94,6 +94,7 @@ class FetchRun(models.Model):
     class Kind(models.TextChoices):
         AIS = "ais", "Fetch AIS"
         FILED_RETURNS = "filed_returns", "Fetch filed returns"
+        BOTH = "both", "Fetch AIS + filed returns"
 
     class Status(models.TextChoices):
         QUEUED = "queued", "Queued"

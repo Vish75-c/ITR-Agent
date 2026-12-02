@@ -69,9 +69,11 @@ export default function RunPage() {
 
 function RunDetails({ run, error, refresh }) {
   const active = ACTIVE.includes(run.status)
-  const scope = run.kind === 'ais'
-    ? (run.params?.fy ? 'FY ' + run.params.fy : 'All financial years')
-    : (run.params?.years ? 'Last ' + run.params.years + ' years' : 'All filed returns')
+  const scope = run.kind === 'both'
+    ? 'AIS + filed returns'
+    : run.kind === 'ais'
+      ? (run.params?.fy ? 'FY ' + run.params.fy : 'All financial years')
+      : (run.params?.years ? 'Last ' + run.params.years + ' years' : 'All filed returns')
   const title = (KIND_LABEL[run.kind] ?? run.kind) + ' run #' + run.id
 
   return (
@@ -174,7 +176,7 @@ function RunResult({ run }) {
             {summary.new != null && <span className="badge badge-good">{summary.new} new</span>}
             {summary.unchanged != null && <span className="badge badge-neutral">{summary.unchanged} unchanged</span>}
           </div>
-          {periods.length > 0 && <p className="muted">{isAis ? 'Financial years' : 'Assessment years'} · {periods.join(', ')}</p>}
+          {periods.length > 0 && <p className="muted">{run.kind === 'both' ? 'Years' : isAis ? 'Financial years' : 'Assessment years'} · {periods.join(', ')}</p>}
         </div>
       )}
       {summary.failed?.length > 0 && (

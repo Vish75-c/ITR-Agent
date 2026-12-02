@@ -231,6 +231,25 @@ def test_worker_ais_all_years(pace):
 
 @needs_portal
 @pytest.mark.django_db(transaction=True)
+def test_worker_both_fetches_ais_and_returns_in_one_login(pace):
+    c = customer("ABCDE1234F", "Aarav Sharma")
+    run = services.request_run(c, "both", fy="2024-25")
+    assert run.params == {"fy": "2024-25", "years": 0}
+    run_worker_once()
+    run.refresh_from_db()
+    assert run.status == "done", run.error_message
+    # One login step, then both an AIS file and filed-return files, all under this one run.
+    assert run.steps.filter(step="login", status="done").count() == 1
+    kinds = set(FetchedFile.objects.filter(customer=c, run=run).values_list("kind", flat=True))
+    assert "ais" in kinds and ("itr_receipt" in kinds or "itr_json" in kinds)
+    # The summary carries the per-section detail and combined totals.
+    assert run.summary["ais"]["years"] == ["2024-25"]
+    assert run.summary["filed_returns"]["years"]
+    assert run.summary["files"] == run.summary["ais"]["files"] + run.summary["filed_returns"]["files"]
+
+
+@needs_portal
+@pytest.mark.django_db(transaction=True)
 def test_worker_filed_returns_all_by_default(pace):
     c = customer("CDEPK9012M", "Rohan Kapoor")
     run = services.request_run(c, "filed_returns")             # no count: the newest 3 years (2 here)

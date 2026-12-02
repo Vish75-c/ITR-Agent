@@ -27,7 +27,10 @@ export default function FetchButtons({ customer, compact = false, onError }) {
     onError(null)
     setPending(kind)
     try {
-      const run = await api.startRun({ customer: customer.id, kind, ...(kind === 'ais' ? { fy: fy || null } : { years: 0 }) })
+      const body = { customer: customer.id, kind }
+      if (kind === 'ais' || kind === 'both') body.fy = fy || null       // AIS year (or latest 3)
+      if (kind === 'filed_returns' || kind === 'both') body.years = 0    // 0 = newest 3 AYs
+      const run = await api.startRun(body)
       navigate('/runs/' + run.id)
     } catch (error) {
       onError(error.message)
@@ -43,13 +46,18 @@ export default function FetchButtons({ customer, compact = false, onError }) {
           {recentFinancialYears().map((year) => <option key={year} value={year}>FY {year}</option>)}
         </select>
       )}
-      <button type="button" className={'btn ' + (compact ? 'btn-sm btn-soft' : 'btn-primary')} data-action="fetch-ais"
+      {/* One click fetches both AIS and filed returns in a single login (saves the second login). */}
+      <button type="button" className={'btn ' + (compact ? 'btn-sm' : 'btn-primary')} data-action="fetch-both"
+              disabled={disabled} title={reason} onClick={() => start('both')}>
+        {!compact && <Icon name="download" size={17} />}{pending === 'both' ? 'Starting…' : 'Fetch AIS + returns'}
+      </button>
+      <button type="button" className={'btn' + (compact ? ' btn-sm btn-soft' : '')} data-action="fetch-ais"
               disabled={disabled} title={reason} onClick={() => start('ais')}>
-        {!compact && <Icon name="download" size={17} />}{pending === 'ais' ? 'Starting AIS…' : 'Fetch AIS'}
+        {pending === 'ais' ? 'Starting AIS…' : 'Fetch AIS only'}
       </button>
       <button type="button" className={'btn' + (compact ? ' btn-sm' : '')} data-action="fetch-returns" disabled={disabled}
               title={reason} onClick={() => start('filed_returns')}>
-        {pending === 'filed_returns' ? 'Starting returns…' : 'Fetch filed returns'}
+        {pending === 'filed_returns' ? 'Starting returns…' : 'Returns only'}
       </button>
     </div>
   )
