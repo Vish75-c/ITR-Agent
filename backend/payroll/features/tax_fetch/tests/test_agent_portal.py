@@ -143,11 +143,14 @@ def test_page_rerender_during_llm_call(tmp_path):
 import json as _json
 
 
-def fetch(pan, tmp_path, fy=None, navigator=None, ask_human=None, **cfg):
+def fetch(pan, tmp_path, fy=None, navigator=None, ask_human=None, captcha_reader=None, **cfg):
+    """captcha_reader: stands in for Tesseract / Claude Code in ocr / auto CAPTCHA mode."""
     cfg.setdefault("navigation", "fixed")
     cfg.setdefault("ais_docs", ("json",))      # the AIS PDF has its own test
     config = AgentConfig(portal_url=PORTAL, screenshot_dir=tmp_path / "screens", media_dir=tmp_path / "media", **cfg)
     with TaxPortalAgent(config, navigator=navigator, ask_human=ask_human) as agent:
+        if captcha_reader is not None:
+            agent._captcha_reader, agent._captcha_reader_built = captcha_reader, True
         agent.login(Credentials(pan, PASSWORD))
         return agent, agent.fetch_ais(fy)
 
@@ -197,6 +200,49 @@ def test_fetch_ais_human_captcha_without_person(tmp_path):
     with pytest.raises(AgentStopped) as e:
         fetch("ABCDE1234F", tmp_path, captcha_mode="human")
     assert e.value.code == "captcha_needed"
+
+
+class FakeOcr:
+    """Answers in turn, like TesseractCaptchaReader.read; records the images it was given."""
+    name = "Tesseract OCR"
+
+    def __init__(self, *answers):
+        self.answers, self.images = list(answers), []
+
+    def read(self, image):
+        self.images.append(image)
+        return self.answers.pop(0)
+
+
+def test_fetch_ais_ocr_captcha_retries_on_a_fresh_image(tmp_path):
+    ocr = FakeOcr("WRONG1", "TEST01")
+    agent, saved = fetch("ABCDE1234F", tmp_path, captcha_mode="ocr", captcha_reader=ocr)
+    assert len(ocr.images) == 2 and all(i[:4] == b"\x89PNG" for i in ocr.images)
+    assert ocr.images[0] != ocr.images[1]                      # the rejection brought a new picture
+    details = " ".join(s["detail"] for s in agent.steps)
+    assert "reading it with Tesseract OCR" in details and "Tesseract OCR read the CAPTCHA image" in details
+    assert os.path.exists(saved.path)
+
+
+def test_fetch_ais_ocr_hands_over_to_a_person(tmp_path):
+    ocr = FakeOcr("WRONG1", "WRONG2")
+    asked = []
+
+    def person(kind, prompt, image):
+        asked.append(kind)
+        return "TEST01"
+
+    agent, saved = fetch("ABCDE1234F", tmp_path, captcha_mode="ocr", captcha_reader=ocr,
+                         captcha_ocr_tries=2, ask_human=person)
+    assert len(ocr.images) == 2 and asked == ["captcha"]
+    assert any("did not get the CAPTCHA through; asking a person" in s["detail"] for s in agent.steps)
+    assert os.path.exists(saved.path)
+
+
+def test_fetch_ais_ocr_gives_up_without_a_person(tmp_path):
+    with pytest.raises(AgentStopped) as e:
+        fetch("ABCDE1234F", tmp_path, captcha_mode="ocr", captcha_reader=FakeOcr("A", "B"), captcha_ocr_tries=2)
+    assert e.value.code == "captcha_rejected"
 
 
 def test_fetch_ais_wrong_test_answer_stops(tmp_path):

@@ -14,9 +14,11 @@ ENV PYTHONUNBUFFERED=1 \
     DISPLAY=:99
 
 # Xvfb (the virtual screen) + xdpyinfo (readiness check) + a base font. Most browser
-# libraries are already in the Playwright base image.
+# libraries are already in the Playwright base image. tesseract-ocr reads CAPTCHAs locally
+# in TAX_FETCH_CAPTCHA_MODE=ocr.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends xvfb x11-utils fonts-liberation curl ca-certificates gnupg \
+    tesseract-ocr \
  && rm -rf /var/lib/apt/lists/*
 
 # Node.js + the Claude Code CLI, so the worker can navigate via `claude -p`

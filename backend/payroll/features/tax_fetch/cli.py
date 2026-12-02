@@ -6,7 +6,8 @@
     .venv/bin/python -m payroll.features.tax_fetch.cli reach-ais --pan BCDPM5678L
 
 Common flags: --headed (show the browser), --llm auto|api|cli|none, --no-llm,
---human-otp, --human-captcha (a person types the CAPTCHA), --auto-captcha
+--human-otp, --human-captcha (a person types the CAPTCHA), --ocr-captcha (Tesseract reads
+the CAPTCHA image locally, free), --auto-captcha
 (the Claude Code CLI reads the CAPTCHA image and the agent types it).
 
 The password is read from TAX_FETCH_PASSWORD or asked for (never put it on the command line).
@@ -59,6 +60,8 @@ def main(argv=None):
     common.add_argument("--human-captcha", action="store_true", help="a person types the CAPTCHA")
     common.add_argument("--auto-captcha", action="store_true",
                         help="read the CAPTCHA image with the Claude Code CLI and type it")
+    common.add_argument("--ocr-captcha", action="store_true",
+                        help="clean the CAPTCHA image and read it locally with Tesseract (free)")
     common.add_argument("--navigation", choices=["llm", "fixed"], default=None,
                         help="llm = Claude chooses every move to AIS / filed returns (default); fixed = known menu clicks")
 
@@ -84,6 +87,8 @@ def main(argv=None):
         config.captcha_mode = "human"
     if args.auto_captcha:
         config.captcha_mode = "auto"
+    if args.ocr_captcha:
+        config.captcha_mode = "ocr"
     if args.navigation:
         config.navigation = args.navigation
     kind = "none" if args.no_llm else (args.llm or config.llm)

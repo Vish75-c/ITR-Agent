@@ -312,6 +312,56 @@ def test_captcha_rejected_three_times_stops(tmp_path):
     assert e.value.code == "captcha_rejected"
 
 
+class FakeOcr:
+    name = "Tesseract OCR"
+
+    def __init__(self, *answers):
+        self.answers, self.images = list(answers), []
+
+    def read(self, image):
+        self.images.append(image)
+        return self.answers.pop(0)
+
+
+def _ocr_agent(tmp_path, ocr, person=None, tries=5):
+    config = AgentConfig(portal_url=LOGIN_URL, headless=True, media_dir=tmp_path / "media",
+                         screenshot_dir=tmp_path / "screens", stealth=False, return_docs=("json",),
+                         ais_docs=("json",), captcha_mode="ocr", captcha_ocr_tries=tries)
+    agent = TaxPortalAgent(config, ask_human=person)
+    agent._captcha_reader, agent._captcha_reader_built = ocr, True
+    agent.start()
+    return agent
+
+
+def test_ocr_reads_the_live_portal_captcha_without_a_person(tmp_path):
+    ocr = FakeOcr("WRONG", "2CJFN")
+    agent = _ocr_agent(tmp_path, ocr)            # no person at all
+    try:
+        _route(agent)
+        agent.login(Credentials(PAN, "s3cret-Pass"))
+        saved = agent.fetch_ais()
+        proceeds = agent._ais_tab.evaluate("proceeds")
+    finally:
+        agent.close()
+    assert len(ocr.images) == 2 and ocr.images[0][:8] == b"\x89PNG\r\n\x1a\n"
+    assert proceeds == 2
+    assert saved.details["encrypted"] is True
+
+
+def test_ocr_hands_the_live_portal_captcha_to_a_person_after_its_tries(tmp_path):
+    ocr, person = FakeOcr("A", "B"), Person("2CJFN")
+    agent = _ocr_agent(tmp_path, ocr, person, tries=2)
+    try:
+        _route(agent)
+        agent.login(Credentials(PAN, "s3cret-Pass"))
+        saved = agent.fetch_ais()
+    finally:
+        agent.close()
+    assert len(ocr.images) == 2 and [k for k, _ in person.asked] == ["captcha"]
+    assert any("did not get the CAPTCHA through" in s["detail"] for s in agent.steps)
+    assert saved.details["encrypted"] is True
+
+
 def test_fixed_route_never_asks_claude(tmp_path):
     claude = ScriptedClaude(pick="AIS")
     agent = _agent(tmp_path, Person("2CJFN"), claude)

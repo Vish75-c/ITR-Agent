@@ -29,6 +29,7 @@ from .checks import (CheckFailed, check_ais_download, check_ais_json, check_ais_
                      check_return_pdf)
 from .config import AgentConfig
 from .errors import AgentStopped
+from .captcha_ocr import make_tesseract_reader
 from .navigator import CaptchaUnavailable, Element, NavigatorError, make_captcha_reader
 from .redact import redact
 
@@ -191,7 +192,8 @@ class TaxPortalAgent:
         self._names = real_portal.NameCollector()
         self._llm_switch_to = None   # a tab the LLM asked to work in (switch_tab)
         self.last_llm_action = None
-        self._captcha_reader = None          # built lazily, only in "auto" CAPTCHA mode
+        self._captcha_reader = None          # built lazily, only in "ocr" / "auto" CAPTCHA mode
+        self._captcha_answers = 0            # answers given for the current download's CAPTCHA
         self._captcha_reader_built = False
         self._downloads = []
         self._pw = self._browser = self._context = self.page = None
@@ -425,35 +427,66 @@ class TaxPortalAgent:
         return self.ask_human("otp", "Enter the OTP the income-tax portal sent to the taxpayer", None)
 
     def _get_captcha_reader(self):
-        """The Claude Code CLI CAPTCHA reader, built once and only in 'auto' mode. None if the
-        CLI is not installed; the caller then falls back to a person."""
+        """The machine CAPTCHA reader, built once: Tesseract in 'ocr' mode, the Claude Code CLI
+        in 'auto' mode. None in other modes, or if the tool is not installed; the caller then
+        falls back to a person."""
         if not self._captcha_reader_built:
             self._captcha_reader_built = True
-            self._captcha_reader = make_captcha_reader("auto", model=self.config.captcha_model)
+            mode = self.config.effective_captcha_mode()
+            if mode == "ocr":
+                self._captcha_reader = make_tesseract_reader(self.config.effective_captcha_charset(),
+                                                             self.config.effective_captcha_length())
+            elif mode == "auto":
+                self._captcha_reader = make_captcha_reader("auto", model=self.config.captcha_model)
         return self._captcha_reader
 
+    def _reader_name(self):
+        return getattr(self._captcha_reader, "name", "Claude Code")
+
     def _auto_captcha(self):
-        """True if CAPTCHAs should be read with the Claude Code CLI (mode 'auto', CLI present)."""
-        return self.config.effective_captcha_mode() == "auto" and self._get_captcha_reader() is not None
+        """True if CAPTCHAs should be read by a machine ('ocr' or 'auto' mode, reader installed)."""
+        return self.config.effective_captcha_mode() in ("ocr", "auto") and self._get_captcha_reader() is not None
+
+    def _machine_captcha_tries(self):
+        """Answers the machine reader may submit for one CAPTCHA before a person takes over."""
+        if not self._auto_captcha():
+            return 0
+        if self.config.effective_captcha_mode() == "ocr":
+            return max(1, self.config.captcha_ocr_tries)
+        return self.config.max_human_captcha_tries
+
+    def _captcha_tries(self):
+        """Total CAPTCHA answers allowed for one download: the reader's, then a person's."""
+        return self._machine_captcha_tries() + (self.config.max_human_captcha_tries if self.ask_human else 0)
+
+    def _captcha_callback(self):
+        """ask_captcha for real_portal downloads (None when nobody can answer), starting a fresh
+        count of answers for this download."""
+        self._captcha_answers = 0
+        return self._ask_captcha if (self.ask_human or self._auto_captcha()) else None
 
     def _ask_captcha(self, image):
-        """Live portal CAPTCHA. In 'auto' mode the Claude Code CLI reads the image and the agent
-        types it; otherwise (or if the CLI cannot read it) it goes to a person in the 'Needs
-        you' inbox."""
-        if self.config.effective_captcha_mode() == "auto":
-            reader = self._get_captcha_reader()
-            if reader is not None:
-                try:
-                    answer = reader.read(image)
-                except CaptchaUnavailable as e:
-                    self._record("captcha", "ok", f"Claude Code could not read the CAPTCHA ({e}); "
-                                 + ("asking a person" if self.ask_human else "no person available"))
-                else:
-                    if answer:
-                        self._record("captcha", "ok", "The portal asked for a CAPTCHA; Claude Code read it")
-                        return answer
-                    self._record("captcha", "ok", "Claude Code could not make out the CAPTCHA; "
-                                 + ("asking a person" if self.ask_human else "no person available"))
+        """Live portal CAPTCHA. In 'ocr' / 'auto' mode the reader (Tesseract / Claude Code CLI)
+        reads the image and the agent types it, for up to _machine_captcha_tries() answers;
+        after that (or if the reader cannot read it) it goes to a person in the 'Needs you' inbox."""
+        self._captcha_answers += 1
+        if self._auto_captcha() and self._captcha_answers <= self._machine_captcha_tries():
+            reader, name = self._get_captcha_reader(), self._reader_name()
+            try:
+                answer = reader.read(image)
+            except CaptchaUnavailable as e:
+                self._record("captcha", "ok", f"{name} could not read the CAPTCHA ({e}); "
+                             + ("asking a person" if self.ask_human else "no person available"))
+            else:
+                if answer:
+                    self._record("captcha", "ok", f"The portal asked for a CAPTCHA; {name} read it"
+                                 + (f" (try {self._captcha_answers})" if self._captcha_answers > 1 else ""))
+                    return answer
+                self._record("captcha", "ok", f"{name} could not make out the CAPTCHA; "
+                             + ("asking a person" if self.ask_human else "no person available"))
+        elif self._auto_captcha() and self._captcha_answers == self._machine_captcha_tries() + 1:
+            self._record("captcha", "ok", f"{self._reader_name()} did not get the CAPTCHA through; "
+                         + ("asking a person" if self.ask_human else "no person available"))
         if not self.ask_human:
             return None
         self._record("captcha", "ok", "The portal asked for a CAPTCHA")
@@ -591,8 +624,8 @@ class TaxPortalAgent:
             with self._step("download", f"Download AIS ({fmt}) for FY {fy}"):
                 download = self._portal_call(
                     "download", real_portal.download_ais, tab, fmt, fy=fy,
-                    ask_captcha=self._ask_captcha if (self.ask_human or self._auto_captcha()) else None,
-                    captcha_tries=self.config.max_human_captcha_tries, assist=self._llm_assist)
+                    ask_captcha=self._captcha_callback(), captcha_tries=self._captcha_tries(),
+                    assist=self._llm_assist)
             with self._step("check", "Check the AIS file" if doc == "json" else f"Check the AIS {fmt}"):
                 if doc == "json":
                     saved, data = self._check_and_store(
@@ -894,38 +927,45 @@ class TaxPortalAgent:
     def _solve_captcha(self):
         """Fill the CAPTCHA popup and press Proceed.
 
-        test: one try with the portal's canned answer. auto: the Claude Code CLI reads the
-        image and the agent types it, retrying on a fresh image each time the portal rejects
-        it. human: show the image to a person in the 'Needs you' inbox. A rejected answer
-        reloads the image, so each auto/human retry reads a new one."""
+        test: one try with the portal's canned answer. ocr / auto: Tesseract / the Claude Code
+        CLI reads the image and the agent types it, retrying on a fresh image each time the
+        portal rejects it, then hands over to a person if one is available. human: show the
+        image to a person in the 'Needs you' inbox. A rejected answer reloads the image, so
+        each retry reads a new one."""
         mode = self.config.effective_captcha_mode()
-        reader = self._get_captcha_reader() if mode == "auto" else None
-        if mode == "auto" and reader is None:          # 'auto' asked for but no CLI installed
-            self._record("captcha", "ok", "No Claude Code CLI for CAPTCHA OCR; asking a person")
-            mode = "human"
-        multi = mode in ("auto", "human")              # these get several tries; 'test' gets one
-        tries = self.config.max_human_captcha_tries if multi else 1
-        label = {"test": " (test mode)", "auto": " (reading it with Claude Code)",
-                 "human": " (asking a person)"}[mode]
+        machine = mode in ("ocr", "auto")
+        reader = self._get_captcha_reader() if machine else None
+        if machine and reader is None:                 # asked for, but the tool is not installed
+            tool = "Tesseract (brew install tesseract)" if mode == "ocr" else "Claude Code CLI"
+            self._record("captcha", "ok", f"No {tool} for reading the CAPTCHA; asking a person")
+            mode, machine = "human", False
+        name = self._reader_name() if machine else ""
+        machine_tries = self._machine_captcha_tries() if machine else 0
+        human_tries = self.config.max_human_captcha_tries if (mode == "human" or self.ask_human) else 0
+        tries = machine_tries + human_tries if mode != "test" else 1
+        label = {"test": " (test mode)", "human": " (asking a person)"}.get(mode, f" (reading it with {name})")
         with self._step("captcha", "Solve the CAPTCHA" + label):
             for attempt in range(1, tries + 1):
                 self.page.wait_for_selector("#captcha-image")
-                if mode == "auto":
+                if machine and attempt > machine_tries:
+                    self._record("captcha", "ok", f"{name} did not get the CAPTCHA through; asking a person")
+                    machine = False
+                if machine:
                     image = self.page.locator("#captcha-image").screenshot()
                     try:
                         answer = reader.read(image)
                     except CaptchaUnavailable as e:
                         if not self.ask_human:
                             raise self._stop("captcha_needed",
-                                             f"Could not read the CAPTCHA with Claude Code ({e}) and no person is available.")
-                        self._record("captcha", "ok", f"Claude Code could not read the CAPTCHA ({e}); asking a person")
-                        mode = "human"                 # stop trying the CLI for the rest of the run
+                                             f"Could not read the CAPTCHA with {name} ({e}) and no person is available.")
+                        self._record("captcha", "ok", f"{name} could not read the CAPTCHA ({e}); asking a person")
+                        machine = False                # stop using the reader for the rest of the run
                         answer = self.ask_human("captcha", "Type the characters in the CAPTCHA image", image)
                     else:
                         self._record("captcha", "ok",
-                                     "Claude Code read the CAPTCHA image" if answer
-                                     else "Claude Code could not make out the CAPTCHA; submitting to reload it")
-                elif mode == "human":
+                                     f"{name} read the CAPTCHA image" if answer
+                                     else f"{name} could not make out the CAPTCHA; submitting to reload it")
+                elif mode != "test":
                     if not self.ask_human:
                         raise self._stop("captcha_needed", "The CAPTCHA needs a person and none is available.")
                     image = self.page.locator("#captcha-image").screenshot()
@@ -949,7 +989,7 @@ class TaxPortalAgent:
                     continue
                 return  # modal closed; the download event should follow
             raise self._stop("captcha_rejected", "The portal rejected the CAPTCHA answer"
-                             + (f" {tries} times." if multi else " (is the portal in CAPTCHA_MODE=test?)."))
+                             + (f" {tries} times." if mode != "test" else " (is the portal in CAPTCHA_MODE=test?)."))
 
     # -------------------------------------------------------------- navigation
 
@@ -1274,8 +1314,8 @@ class TaxPortalAgent:
         with self._step("download", f"AY {ay}: {label}"):
             download = self._portal_call(
                 "download", real_portal.download_return_doc, self.page, card, doc,
-                ask_captcha=self._ask_captcha if (self.ask_human or self._auto_captcha()) else None,
-                captcha_tries=self.config.max_human_captcha_tries, assist=self._llm_assist)
+                ask_captcha=self._captcha_callback(), captcha_tries=self._captcha_tries(),
+                assist=self._llm_assist)
         with self._step("check", f"AY {ay}: check {label.split()[-1]}"):
             saved, _ = self._check_and_store(
                 download, kind=f"itr_{doc}", period=f"AY{ay}",

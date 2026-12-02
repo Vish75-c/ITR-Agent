@@ -423,9 +423,14 @@ def test_api_run_screenshot(api, settings):
 
 @needs_portal
 @pytest.mark.django_db(transaction=True)
-def test_worker_command_drains_queue(pace):
+def test_worker_command_drains_queue(pace, settings, monkeypatch):
     from io import StringIO
     from django.core.management import call_command
+    # The command takes its LLM and route settings from backend/.env. A developer's .env may say
+    # TAX_FETCH_LLM=relay, which waits 10 minutes per move for an answer nobody gives here: pin
+    # the fixed route with no LLM (this test is about draining the queue, not about the route).
+    settings.TAX_FETCH = {**settings.TAX_FETCH, "NAVIGATION": "fixed", "LLM": "none"}
+    monkeypatch.setenv("TAX_FETCH_AIS_DOCS", "json")
     a, b = customer(), customer("EFGPR7890P", "Vikram Reddy")
     services.request_run(a, "ais")
     services.request_run(b, "ais", fy="2023-24")

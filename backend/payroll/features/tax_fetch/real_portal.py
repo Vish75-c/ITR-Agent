@@ -1035,15 +1035,29 @@ def download_ais(tab, fmt, log, fy=None, ask_captcha=None, captcha_tries=3, assi
             opener = next((loc for loc in (tab.locator("[data-ais-dl='1']").first,
                                            tab.locator("button", has_text=AIS_TIS_BUTTON_RE).first) if _visible(loc)), None)
         else:
-            opener = tab.locator("button", has_text=AIS_TIS_BUTTON_RE).first
-            try:
-                opener.wait_for(state="visible", timeout=20000)
-            except PWTimeout:
-                opener = None
+            # Wait for whichever view the page is on: the Instructions view's "Download AIS/TIS"
+            # button, or the statement view's AIS card. Waiting only for the button cost 20 s
+            # per year on the statement view, which never shows it.
+            button_loc = tab.locator("button", has_text=AIS_TIS_BUTTON_RE).first
+            deadline = time.time() + 20
+            card_seen = False
+            while not _visible(button_loc) and time.time() < deadline:
+                if _ais_card(tab):
+                    card_seen = True
+                    break
+                tab.wait_for_timeout(250)
+            opener = button_loc if _visible(button_loc) else None
             if opener is None:
                 # Statement view (reached for every year once the year dropdown is used): no single
                 # "Download AIS/TIS" button. Try the AIS card's own icons until one opens the download.
                 effect, opener = _open_ais_card_download(tab, fmt, log, downloads, pages, find_row)
+                if card_seen and opener is None and effect is None:
+                    # Not the statement view after all: give the button the rest of the wait.
+                    try:
+                        button_loc.wait_for(state="visible", timeout=max(1, deadline - time.time()) * 1000)
+                        opener = button_loc
+                    except PWTimeout:
+                        pass
         if opener is None and effect is None:
             goal = ("Open the dialog that lists the AIS files to download as PDF or JSON. It used to "
                     "be the button 'Download AIS/TIS (F.Y. ...)'.")
