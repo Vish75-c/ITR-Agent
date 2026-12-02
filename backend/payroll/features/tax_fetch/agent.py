@@ -1205,13 +1205,19 @@ class TaxPortalAgent:
         log = lambda step: (lambda m: self._record(step, "ok", redact(str(m), self._sensitive)[:2000]))
 
         with self._step("read_returns", "Read the filed returns list"):
+            real_portal.wait_for_return_cards(page)          # the cards load after the page heading
             n = real_portal.show_all_filings(page, log("read_returns"))
             cards = real_portal.read_return_cards(page)
-            if not cards and self._llm_assist(
+            if not cards and not real_portal.portal_says_no_returns(page) and self._llm_assist(
                     page, "Show the list of filed returns: the cards with A.Y., ITR form and acknowledgement "
                           "number, and their Download Form / Receipt / JSON buttons.",
                     lambda: bool(real_portal.read_return_cards(page))):
                 cards = real_portal.read_return_cards(page)
+            if not cards and not real_portal.portal_says_no_returns(page):
+                # Not "no returns filed": the list never showed. Say so instead of "done, 0 files".
+                log("read_returns")("Details for fixing this:\n" + real_portal.dump_controls(page))
+                raise self._stop("returns_list_missing",
+                                 "View Filed Returns opened but no filing cards appeared within 15 s.")
             self._record("read_returns", "ok", f"{n or len(cards)} filings listed: "
                          + ", ".join(f"AY {c['assessment_year']} {c['itr_form']}" for c in cards))
 

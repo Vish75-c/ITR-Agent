@@ -24,6 +24,8 @@ EFILING_HTML = """<!doctype html><html><body><div id="app"></div><script>
 const app = document.getElementById('app');
 let submits = 0;
 const WRONG = %(wrong)s;
+const CARDS_DELAY = %(cards_delay)s;   // ms before the filing cards appear (-1: never); the heading shows first
+let cardsShown = false;
 function loginPan() {
   app.innerHTML = '<input type="text" placeholder="PAN/ Aadhaar/ Other User ID" id="panAdhaarUserId">'
     + '<button id="c1">Continue</button>';
@@ -79,6 +81,11 @@ function card(c) {
 }
 function filedReturns() {
   location.hash = '#/dashboard/itrStatus/viewFiledReturns';
+  if (CARDS_DELAY && !cardsShown) {
+    app.innerHTML = HEADER + '<h1>View Filed Returns</h1><p>17 Filings till date</p><p>Loading...</p>';
+    if (CARDS_DELAY > 0) setTimeout(() => { cardsShown = true; filedReturns(); }, CARDS_DELAY);
+    return;
+  }
   app.innerHTML = HEADER + '<h1>View Filed Returns</h1><p>17 Filings till date</p>'
     + CARDS.slice(0, shown).map(card).join('')
     + '<p>1 - ' + shown + ' of ' + shown + ' Items · 1 of 1 pages</p>'
@@ -164,9 +171,15 @@ TABS_HTML = """<nav class="top"><a href="#">Home</a><a href="#" id="top-ais">AIS
 document.getElementById('t-ais').onclick = (e) => {
   e.preventDefault();
   document.getElementById('instructions').style.display = 'none';
-  setTimeout(() => { document.getElementById('pane').style.display = 'block'; }, 300);   // data loads
+  setTimeout(() => { document.getElementById('pane').style.display = 'block'; }, PANE_DELAY);   // data loads
 };
-document.getElementById('top-ais').onclick = (e) => e.preventDefault();
+document.getElementById('top-ais').onclick = (e) => {
+  e.preventDefault();
+  if (TOP_RESETS) {          // the live top-menu 'AIS' link goes back to the Instructions view
+    document.getElementById('pane').style.display = 'none';
+    document.getElementById('instructions').style.display = 'block';
+  }
+};
 </script>"""
 
 
@@ -186,19 +199,22 @@ AIS_HTML = AIS_HTML.replace("AIS_PDF_B64", repr(_blank_pdf_b64()))
 
 
 def _route(agent, wrong_password=False, efile="e-File", ais_id="AIS", opener="Download AIS/TIS (F.Y. 2026-27)", years=None,
-           tabs=False, tab_label="AIS 💡", card_html=None, extra_html=""):
+           tabs=False, tab_label="AIS 💡", card_html=None, extra_html="", cards_delay_ms=0,
+           pane_delay_ms=300, top_ais_resets=False):
     """ais_id / opener: rename the AIS menu link or the dialog button, as a portal redesign would.
     years: give the AIS page a financial-year <select> (the first is the one shown).
     tabs: put the download and the years on the "AIS 💡" tab, not on Instructions.
     card_html: the live statement view instead -- TIS and AIS cards with icon controls, no
     "Download AIS/TIS" button (the element with id="open" opens the download dialog).
     extra_html: added to the AIS page as is (e.g. a <script> that changes how it behaves)."""
-    efiling = EFILING_HTML % {"wrong": "true" if wrong_password else "false", "ais_id": ais_id, "efile": efile}
+    efiling = EFILING_HTML % {"wrong": "true" if wrong_password else "false", "ais_id": ais_id, "efile": efile,
+                              "cards_delay": int(cards_delay_ms)}
     select = ('<label>Financial Year <select id="fy">'
               + "".join(f"<option>{y}</option>" for y in years) + "</select></label>") if years else ""
     head = (card_html if card_html is not None else f'<button id="open">{opener}</button>\n{select}') + extra_html
     if tabs:
-        head = TABS_HTML.replace("PANE", head).replace("TAB_LABEL", tab_label)
+        head = (TABS_HTML.replace("PANE_DELAY", str(int(pane_delay_ms))).replace("PANE", head)
+                .replace("TAB_LABEL", tab_label).replace("TOP_RESETS", "true" if top_ais_resets else "false"))
     ais = AIS_HTML.replace('<button id="open">OPENER_LABEL</button>\nYEAR_SELECT', head)
 
     def handle(route):
@@ -631,6 +647,21 @@ def test_download_and_years_only_on_the_ais_tab_next_to_instructions(tmp_path):
     assert any("tab next to Instructions" in s["detail"] for s in agent.steps), [s["detail"] for s in agent.steps if s["step"] == "select_fy"]
 
 
+def test_slow_statement_view_is_waited_for_not_left_through_the_top_menu(tmp_path):
+    # Live portal (run #95): the AIS tab's year selector took longer than one check, the agent
+    # moved on to the top-menu 'AIS' link, which goes back to Instructions, and found no year.
+    agent = _agent(tmp_path, Person(), ais_docs=("pdf",))
+    try:
+        _route(agent, years=["2025-26", "2024-25"], tabs=True, pane_delay_ms=4000, top_ais_resets=True)
+        agent.login(Credentials(PAN, "s3cret-Pass"))
+        result = agent.fetch_ais_all()
+    finally:
+        agent.close()
+    details = [s["detail"] for s in agent.steps if s["step"] == "select_fy"]
+    assert result.years == ["2025-26", "2024-25"] and result.failed == [], details
+    assert not any("(nav)" in d for d in details), details     # never left through the top menu
+
+
 def test_claude_finds_the_year_tab_when_its_label_changed(tmp_path):
     claude = ScriptedClaude(pick="Statement view")
     agent = _agent(tmp_path, Person("2CJFN", "2CJFN"), claude)
@@ -668,6 +699,29 @@ def test_filed_returns_default_is_the_configured_newest_years(tmp_path):
         agent.close()
     assert result.years == ["2026-27", "2025-26"]
     assert not (tmp_path / "media" / PAN / "AY2024-25").exists()
+
+
+def test_filed_returns_waits_for_cards_that_load_after_the_heading(tmp_path):
+    agent = _agent(tmp_path)
+    try:
+        _route(agent, cards_delay_ms=2000)      # live portal: heading first, cards a moment later
+        agent.login(Credentials(PAN, "s3cret-Pass"))
+        result = agent.fetch_filed_returns(years=1)
+    finally:
+        agent.close()
+    assert result.years == ["2026-27"] and [f.kind for f in result.files] == ["itr_json", "itr_form_json"]
+
+
+def test_filed_returns_list_that_never_loads_stops_instead_of_reporting_zero(tmp_path):
+    agent = _agent(tmp_path)
+    try:
+        _route(agent, cards_delay_ms=-1)
+        agent.login(Credentials(PAN, "s3cret-Pass"))
+        with pytest.raises(AgentStopped) as e:
+            agent.fetch_filed_returns()
+    finally:
+        agent.close()
+    assert e.value.code == "returns_list_missing"
 
 
 def test_filed_returns_fixed_route_fetches_every_return(tmp_path):
@@ -718,7 +772,7 @@ def test_claude_finds_a_renamed_efile_menu_and_never_sees_pan_or_name(tmp_path):
         result = agent.fetch_filed_returns(years=1)
     finally:
         agent.close()
-    assert result.years == ["2026-27"] and len(result.files) == 1
+    assert result.years == ["2026-27"] and [f.kind for f in result.files] == ["itr_json", "itr_form_json"]
     assert agent.llm_steps >= 3
     assert any("NOT reached" in s["detail"] or "goal is reached" in s["detail"] for s in agent.steps)
     seen = _claude_saw(claude)

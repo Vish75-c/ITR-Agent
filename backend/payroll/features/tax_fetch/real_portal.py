@@ -623,15 +623,28 @@ def open_ais_statement(tab, log):
                 pick.click(timeout=8000)
             except PWError:
                 pass
-            _settle(tab, 30000, 2500)
+            _settle(tab, 15000, 300)
         try:
             tab.evaluate(_MARK_AIS_TRIED_JS)        # don't click the same control twice
         except PWError:
             pass
-        if fy_controls_present(tab):
+        # The statement view draws its year selector a few seconds after the tab opens. Checking
+        # once moved on to the top-menu 'AIS' link, which goes back to Instructions; so keep
+        # looking: longer after the content tab (the one that leads there), briefly after others.
+        if _wait_until(tab, lambda: fy_controls_present(tab), 12 if "(tab)" in str(found) else 4):
             log("  AIS statement view open; financial-year selector present")
             return True
     return False
+
+
+def _wait_until(page, ready, seconds, step_ms=400):
+    """Poll ready() until it is true or `seconds` pass. Returns its last result."""
+    deadline = time.time() + seconds
+    while True:
+        ok = ready()
+        if ok or time.time() > deadline:
+            return ok
+        page.wait_for_timeout(step_ms)
 
 
 # After a download the portal can leave its popup (the "Download AIS related documents" dialog,
@@ -1817,6 +1830,25 @@ def _iso_date(text):
         except ValueError:
             continue
     return ""
+
+
+NO_RETURNS_RE = re.compile(r"no (records|returns|filings?) (found|available)", I)
+
+
+def wait_for_return_cards(page, timeout_s=15):
+    """View Filed Returns shows its heading ('Filings till date') before the filing cards load;
+    reading the list in that gap finds nothing. Wait until cards are on screen or the portal
+    says there are none. Returns the cards ([] when there are none or they never came)."""
+    deadline = time.time() + timeout_s
+    while True:
+        cards = read_return_cards(page)
+        if cards or NO_RETURNS_RE.search(_body_text(page, 1000)) or time.time() > deadline:
+            return cards
+        page.wait_for_timeout(400)
+
+
+def portal_says_no_returns(page):
+    return bool(NO_RETURNS_RE.search(_body_text(page, 2000)))
 
 
 def show_all_filings(page, log, max_clicks=30):
