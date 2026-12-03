@@ -216,7 +216,7 @@ def login(page, pan, password, log, *, login_url=LOGIN_URL, ask_otp=None, auth_a
     except PWError:
         pass                      # fill() still dispatches the input events the form needs
     pan_input.fill(pan)
-    click_exact_button(page, "Continue", log, timeout=10000)
+    click_advance(page, log, "Continue", fallback_field=pan_input, timeout=10000)
 
     log("Waiting for the password page")
     pwd = page.locator("input[type='password']").first
@@ -230,7 +230,7 @@ def login(page, pan, password, log, *, login_url=LOGIN_URL, ask_otp=None, auth_a
             raise PortalStop("unknown_pan", "The portal says this PAN is not registered or invalid.")
         _raise_if_locked(text)
         if re.search(r"/login/sam", page.url, I) or re.search(r"secure access", text, I):
-            click_exact_button(page, "Continue", log)
+            click_advance(page, log, "Continue")
     else:
         if not (assist and assist(
                 page, "The PAN is entered. Get to the step that asks for the password (confirm the "
@@ -383,11 +383,16 @@ def wait_for_login_submit_result(page):
     return "pending"
 
 
+LOGIN_HERE_RE = re.compile(r"login here|continue here|proceed here|^\s*(login|proceed|continue)\s*$", I)
+
+
 def handle_dual_login(page, log):
     if not DUAL_LOGIN_RE.search(_body_text(page, 2000)):
         return False
     log("Dual login prompt detected; clicking Login Here")
-    return click_exact_button(page, "Login Here", log, timeout=10000)
+    # Hardening: match the button by meaning, not the exact words "Login Here".
+    return (click_exact_button(page, "Login Here", log, timeout=4000)
+            or click_button_by_name(page, LOGIN_HERE_RE, log))
 
 
 def dismiss_logout_prompt(page, log):
@@ -2095,6 +2100,44 @@ def click_exact_button(page, name, log, timeout=5000):
         return True
     except PWError:
         return False
+
+
+# Labels that mean "advance the form" on the login steps. Hardening (phase 2): the portal may
+# rename "Continue" to any of these, so the advance click does not depend on one exact word.
+ADVANCE_RE = re.compile(r"^\s*(continue|proceed|next|submit|login|log ?in|sign ?in|verify|confirm)\s*$", I)
+
+
+def click_advance(page, log, label="Continue", fallback_field=None, timeout=8000):
+    """Click the control that advances the form, resilient to its exact wording: the exact label
+    first, then the synonym set (Continue/Proceed/Next/Submit/Login/…) across buttons, links and
+    submit inputs. If none is clickable and `fallback_field` is given, press Enter in it (many
+    Angular forms submit that way). Returns True when the form was advanced."""
+    if click_exact_button(page, label, log, timeout=min(timeout, 4000)):
+        return True
+    candidates = (
+        page.get_by_role("button", name=ADVANCE_RE).first,
+        page.get_by_role("link", name=ADVANCE_RE).first,
+        page.locator("button[type='submit'], input[type='submit']").first,
+        page.locator("button, a, [role='button']").filter(has_text=ADVANCE_RE).first,
+    )
+    for loc in candidates:
+        if not _visible(loc):
+            continue
+        try:
+            word = (loc.inner_text(timeout=1000) or label).strip()[:24]
+            loc.click(timeout=timeout)
+            log(f"  clicking {label}" + (f" (matched '{word}')" if word.lower() != label.lower() else ""))
+            return True
+        except PWError:
+            continue
+    if fallback_field is not None:
+        try:
+            log(f"  no {label} button found; pressing Enter to advance the form")
+            fallback_field.press("Enter", timeout=timeout)
+            return True
+        except PWError:
+            pass
+    return False
 
 
 def click_button_by_name(page, name_re, log):

@@ -281,7 +281,9 @@ def test_worker_filed_returns_twice(pace):
     run2 = services.request_run(c, "filed_returns", years=2)
     run_worker_once()
     run2.refresh_from_db()
-    assert run2.summary == {"years": run2.summary["years"], "files": 6, "new": 0, "unchanged": 6}
+    s2 = {k: v for k, v in run2.summary.items() if k != "nav"}   # nav = navigation telemetry
+    assert s2 == {"years": run2.summary["years"], "files": 6, "new": 0, "unchanged": 6}
+    assert run2.summary["nav"]["deterministic"] is True and run2.summary["nav"]["llm_calls"] == 0
     assert {f.path: f.downloaded_at for f in FetchedFile.objects.all()} == first   # nothing new stored
     assert all(f.last_confirmed_at > f.downloaded_at for f in FetchedFile.objects.all())
     assert AuditEvent.objects.filter(run=run2, action="file_unchanged").count() == 6
@@ -345,7 +347,7 @@ def test_worker_needs_you_captcha(pace):
 def test_worker_popup_with_llm(pace):
     c = customer("BCDPM5678L", "Priya Menon")
     run = services.request_run(c, "ais")
-    run_worker_once(navigator=RuleNavigator())          # navigation="llm" (the default)
+    run_worker_once(navigator=RuleNavigator(), navigation="llm")   # opt in to LLM navigation
     run.refresh_from_db()
     assert run.status == "done" and run.llm_calls == 2  # dismiss the popup, then choose AIS
     assert run.steps.filter(step="llm").count() == 2

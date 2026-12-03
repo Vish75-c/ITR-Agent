@@ -184,6 +184,8 @@ class TaxPortalAgent:
         self.steps = []
         self.llm_steps = 0
         self._pii_scrubs = 0          # times the PII guard had to re-redact before the LLM
+        self.llm_relocates = 0        # Tier 2 single-shot "which control is it?" calls
+        self.llm_relocate_hits = 0    # ... that reached the goal with that one move
         self.portal_name = None
         self._fallback_noted = False
         self._sensitive = []
@@ -509,6 +511,12 @@ class TaxPortalAgent:
             return False
         self._record("llm", "ok", f"The fixed route did not match the page; asking the LLM to: {goal}")
         history = []
+        if done():
+            return True
+        if self._llm_relocate(page, goal, done):                 # Tier 2: one narrow question
+            return True
+        if self.llm_relocates:                                   # Tier 3: the open decision loop
+            history.append("A single direct attempt to find the control did not reach the goal.")
         for _ in range(max_moves):
             if done():
                 return True
@@ -526,6 +534,46 @@ class TaxPortalAgent:
             if self.last_llm_action == "done" and not done():
                 history.append("The agent checked: the goal is NOT reached yet on this screen.")
         return bool(done())
+
+    def _llm_relocate(self, page, goal, done):
+        """Tier 2: the fixed selector missed, so ask the LLM ONE narrow question -- which control
+        on screen is `goal`? -- and do that single click / hover / select. True when `done()`
+        afterwards. False (go on to the Tier 3 loop) when the navigator has no `locate`, is
+        unsure, picks something refused, or the move did not reach the goal. Same redaction,
+        PII guard, blocked-action check and step budget as _llm_step."""
+        locate = getattr(self.navigator, "locate", None)
+        if locate is None or self.llm_steps >= self.config.max_llm_steps:
+            return False
+        if real_portal.first_visible(page, real_portal.CAPTCHA_INPUTS) is not None:
+            return False                         # a CAPTCHA is for a person, never the LLM
+        self.llm_steps += 1
+        self.llm_relocates += 1
+        self.last_llm_action = None
+        real_portal._settle(page, 15000, 500)
+        elements, page_text = self._collect(page)
+        page_text, elements, _, _ = self._guard_llm_payload(goal, page_text, elements, [], [])
+        try:
+            decision = locate(goal, page_text, elements)
+        except NavigatorError as e:
+            self._record("llm", "ok", f"LLM relocate failed ({e}); trying step by step")
+            return False
+        self.last_llm_action = decision.action
+        if decision.action not in ("click", "hover", "select"):
+            self._record("llm", "ok", f"LLM could not point at the control directly ({decision.reason}); "
+                                      "trying step by step")
+            return False
+        try:
+            self._llm_do(page, page, decision, elements, self._where(page, page))
+        except AgentStopped as e:
+            if e.code not in self._ASSIST_GAVE_UP:
+                raise
+            self._record("llm", "ok", f"LLM relocate did not work ({e.message}); trying step by step")
+            return False
+        if done():
+            self.llm_relocate_hits += 1
+            self._record("llm", "ok", "LLM found the moved control in one step")
+            return True
+        return False
 
     def _portal_call(self, step, fn, *args, **kwargs):
         """Run a real_portal function: its log lines become (redacted) run steps and a
@@ -1117,6 +1165,13 @@ class TaxPortalAgent:
         if act in ("scroll", "close_popup", "back", "switch_tab"):
             return self._llm_page_move(tab, page, decision, where, tabs)
 
+        return self._llm_do(tab, page, decision, elements, where)
+
+    def _llm_do(self, tab, page, decision, elements, where):
+        """Do an element move (click / hover / select) the LLM chose from `elements`, after the
+        same checks for both tiers: the control exists, is not a blocked action, and is still on
+        screen. Returns the one-line note for the LLM's history."""
+        act = decision.action
         chosen = next((e for e in elements if e.ref == decision.element), None)
         if chosen is None:
             raise self._stop("llm_unsure", f"LLM chose {act} without a control on screen: {decision.reason}")

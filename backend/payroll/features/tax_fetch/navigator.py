@@ -48,6 +48,9 @@ class Navigator(Protocol):
     def decide(self, goal: str, page_text: str, elements: list[Element], history: list[str] = (),
                tabs: list[str] = ()) -> Decision: ...
 
+    # Optional (Tier 2): one control for `goal`, or unsure. Navigators without it skip Tier 2.
+    def locate(self, goal: str, page_text: str, elements: list[Element]) -> Decision: ...
+
 
 SYSTEM_PROMPT = """You steer a browser automation agent through an income-tax e-filing portal. \
 The agent reaches the page, control or download named in the goal and asks you for every move \
@@ -77,6 +80,51 @@ e-verifies, submits or files a return, pays, deletes, or changes account details
 the agent refuses those moves."""
 
 
+# --------------------------------------------- Tier 2: single-shot "relocate"
+# The fixed route knew what control it wanted but its selector missed (the portal renamed or
+# moved it). One narrow question -- "which control on screen is this?" -- answered with one
+# element, before the open-ended decision loop. Cheaper and more predictable: no scrolling,
+# going back, switching tabs or claiming "done".
+
+LOCATE_ACTIONS = ("click", "hover", "select", "unsure")
+
+
+class LocateDecision(BaseModel):
+    action: Literal["click", "hover", "select", "unsure"]
+    element: Optional[int] = Field(None, description="ref of the control; null when unsure")
+    option: Optional[str] = Field(None, description="select: the visible text of the option to choose")
+    reason: str = Field(description="one short sentence")
+
+
+LOCATE_SYSTEM_PROMPT = """You help a browser automation agent on an income-tax e-filing portal. \
+The agent's fixed script was about to use a control, but the portal changed and its selector no \
+longer matches. Find that control among the numbered controls on screen.
+
+You get the goal (what the control does), the visible page text (personal data replaced with \
+placeholders like [PAN], [NAME] or [AMOUNT]) and the numbered controls.
+
+Answer with ONE of:
+- click N: control N is the one (button, link, tab, menu item, checkbox, radio).
+- hover N: control N is a menu that opens on hover and leads to the goal.
+- select N with option "<visible text>": the goal is choosing that option in dropdown N.
+- unsure: no control on screen clearly does this. Say unsure rather than guess.
+
+Never choose anything that logs out, e-verifies, submits or files a return, pays, deletes, or \
+changes account details or passwords; the agent refuses those."""
+
+
+def build_locate_prompt(goal, page_text, elements):
+    listing = "\n".join(e.describe() for e in elements) or "(none)"
+    return (f"Goal: {goal}\n\n<page_text>\n{page_text}\n</page_text>\n\n"
+            f"<controls>\n{listing}\n</controls>")
+
+
+def _as_decision(d):
+    """A LocateDecision (or its dict) as a Decision, for the agent's shared move code."""
+    data = d.model_dump() if isinstance(d, BaseModel) else d
+    return Decision.model_validate(data)
+
+
 def build_prompt(goal, page_text, elements, history=(), tabs=()):
     listing = "\n".join(e.describe() for e in elements) or "(none)"
     moves = "\n".join(f"{i}. {h}" for i, h in enumerate(history, 1)) or "(none yet)"
@@ -99,6 +147,13 @@ class ClaudeNavigator:
         self.effort = effort
 
     def decide(self, goal, page_text, elements, history=(), tabs=()):
+        return self._ask(SYSTEM_PROMPT, Decision, build_prompt(goal, page_text, elements, history, tabs))
+
+    def locate(self, goal, page_text, elements):
+        return _as_decision(self._ask(LOCATE_SYSTEM_PROMPT, LocateDecision,
+                                      build_locate_prompt(goal, page_text, elements)))
+
+    def _ask(self, system, model_cls, prompt):
         import anthropic
 
         try:
@@ -108,9 +163,9 @@ class ClaudeNavigator:
                 betas=["server-side-fallback-2026-07-01"],
                 fallbacks="default",  # if the model declines, the API retries on a fallback model
                 output_config={"effort": self.effort},
-                output_format=Decision,
-                system=SYSTEM_PROMPT,
-                messages=[{"role": "user", "content": build_prompt(goal, page_text, elements, history, tabs)}],
+                output_format=model_cls,
+                system=system,
+                messages=[{"role": "user", "content": prompt}],
             )
         except anthropic.APIConnectionError as e:
             raise NavigatorError(f"Could not reach the Claude API: {e}") from e
@@ -125,7 +180,7 @@ class ClaudeNavigator:
             raise
 
         if response.stop_reason in ("refusal", "max_tokens") or response.parsed_output is None:
-            return Decision(action="unsure", element=None, reason=f"model stopped: {response.stop_reason}")
+            return model_cls(action="unsure", element=None, reason=f"model stopped: {response.stop_reason}")
         return response.parsed_output
 
 
@@ -147,6 +202,9 @@ DECISION_SCHEMA = {
     "additionalProperties": False,
 }
 
+LOCATE_SCHEMA = {**DECISION_SCHEMA, "properties": {**DECISION_SCHEMA["properties"],
+                                                   "action": {"type": "string", "enum": list(LOCATE_ACTIONS)}}}
+
 
 class ClaudeCliNavigator:
     """Same job as ClaudeNavigator, but through the Claude Code CLI (`claude -p`).
@@ -165,18 +223,25 @@ class ClaudeCliNavigator:
         self._run = run or subprocess.run
 
     def decide(self, goal, page_text, elements, history=(), tabs=()):
+        return self._ask(SYSTEM_PROMPT, DECISION_SCHEMA, build_prompt(goal, page_text, elements, history, tabs))
+
+    def locate(self, goal, page_text, elements):
+        d = self._ask(LOCATE_SYSTEM_PROMPT, LOCATE_SCHEMA, build_locate_prompt(goal, page_text, elements))
+        return d if d.action in LOCATE_ACTIONS else Decision(action="unsure", reason=f"locate gave {d.action}")
+
+    def _ask(self, system, schema, prompt):
         import json
         import subprocess
         import tempfile
 
         cmd = [self.executable, "-p", "--tools", "", "--no-session-persistence",
-               "--output-format", "json", "--json-schema", json.dumps(DECISION_SCHEMA),
-               "--system-prompt", SYSTEM_PROMPT]
+               "--output-format", "json", "--json-schema", json.dumps(schema),
+               "--system-prompt", system]
         if self.model:
             cmd += ["--model", self.model]
         try:
             with tempfile.TemporaryDirectory() as empty_dir:  # no project files or CLAUDE.md in reach
-                proc = self._run(cmd, input=build_prompt(goal, page_text, elements, history, tabs), capture_output=True,
+                proc = self._run(cmd, input=prompt, capture_output=True,
                                  text=True, timeout=self.timeout, cwd=empty_dir)
         except FileNotFoundError as e:
             raise NavigatorError("Claude Code CLI not found (install it or use the API navigator).") from e
@@ -220,6 +285,13 @@ class RelayNavigator:
         self.poll = poll
 
     def decide(self, goal, page_text, elements, history=(), tabs=()):
+        return self._ask(SYSTEM_PROMPT, DECISION_SCHEMA, build_prompt(goal, page_text, elements, history, tabs))
+
+    def locate(self, goal, page_text, elements):
+        d = self._ask(LOCATE_SYSTEM_PROMPT, LOCATE_SCHEMA, build_locate_prompt(goal, page_text, elements))
+        return d if d.action in LOCATE_ACTIONS else Decision(action="unsure", reason=f"locate gave {d.action}")
+
+    def _ask(self, system, schema, prompt):
         import json
         import os
         import time
@@ -229,8 +301,8 @@ class RelayNavigator:
         rid = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
         req, resp = self.dir / f"{rid}.request.json", self.dir / f"{rid}.response.json"
         tmp = self.dir / f".{rid}.tmp"
-        tmp.write_text(json.dumps({"id": rid, "system": SYSTEM_PROMPT, "schema": DECISION_SCHEMA,
-                                   "prompt": build_prompt(goal, page_text, elements, history, tabs)}, indent=2))
+        tmp.write_text(json.dumps({"id": rid, "system": system, "schema": schema,
+                                   "prompt": prompt}, indent=2))
         os.replace(tmp, req)
         deadline = time.monotonic() + self.timeout
         try:

@@ -29,7 +29,7 @@ const CARDS_DELAY = %(cards_delay)s;   // ms before the filing cards appear (-1:
 let cardsShown = false;
 function loginPan() {
   app.innerHTML = '<input type="text" placeholder="PAN/ Aadhaar/ Other User ID" id="panAdhaarUserId">'
-    + '<button id="c1">Continue</button>';
+    + '<button id="c1">%(continue_label)s</button>';
   document.getElementById('c1').onclick = loginPassword;
 }
 function loginPassword() {
@@ -219,7 +219,7 @@ AIS_HTML = AIS_HTML.replace("AIS_PDF_B64", repr(_blank_pdf_b64()))
 
 def _route(agent, wrong_password=False, efile="e-File", ais_id="AIS", opener="Download AIS/TIS (F.Y. 2026-27)", years=None,
            tabs=False, tab_label="AIS 💡", card_html=None, extra_html="", cards_delay_ms=0,
-           pane_delay_ms=300, top_ais_resets=False):
+           pane_delay_ms=300, top_ais_resets=False, continue_label="Continue"):
     """ais_id / opener: rename the AIS menu link or the dialog button, as a portal redesign would.
     years: give the AIS page a financial-year <select> (the first is the one shown).
     tabs: put the download and the years on the "AIS 💡" tab, not on Instructions.
@@ -227,7 +227,7 @@ def _route(agent, wrong_password=False, efile="e-File", ais_id="AIS", opener="Do
     "Download AIS/TIS" button (the element with id="open" opens the download dialog).
     extra_html: added to the AIS page as is (e.g. a <script> that changes how it behaves)."""
     efiling = EFILING_HTML % {"wrong": "true" if wrong_password else "false", "ais_id": ais_id, "efile": efile,
-                              "cards_delay": int(cards_delay_ms)}
+                              "cards_delay": int(cards_delay_ms), "continue_label": continue_label}
     select = ('<label>Financial Year <select id="fy">'
               + "".join(f"<option>{y}</option>" for y in years) + "</select></label>") if years else ""
     head = (card_html if card_html is not None else f'<button id="open">{opener}</button>\n{select}') + extra_html
@@ -293,6 +293,21 @@ def _agent(tmp_path, person=None, navigator=None, ais_docs=("json",), **cfg):
     agent = TaxPortalAgent(config, ask_human=person, navigator=navigator)
     agent.start()
     return agent
+
+
+def test_login_survives_a_renamed_continue_button_deterministically(tmp_path):
+    # Phase 2 hardening: the portal renames "Continue" to "Proceed". The deterministic advance
+    # click matches the synonym and logs in with no LLM help.
+    person = Person("2CJFN")
+    agent = _agent(tmp_path, person)
+    try:
+        _route(agent, continue_label="Proceed")
+        agent.login(Credentials(PAN, "s3cret-Pass"))
+        assert agent.page.url.endswith("#/dashboard")
+    finally:
+        agent.close()
+    assert agent.llm_steps == 0                       # deterministic: the fixed route handled it
+    assert any("clicking Continue" in s["detail"] for s in agent.steps)
 
 
 def test_login_retries_ef500023_handles_dual_login_and_fetches_encrypted_ais(tmp_path):
@@ -485,6 +500,84 @@ def test_claude_finds_a_renamed_ais_link(tmp_path):
     assert PAN not in shown and "Aarav" not in shown and "s3cret-Pass" not in shown
     assert any("LLM clicked 'AIS'" in s["detail"] for s in agent.steps)
     assert saved.period == "FY2026-27" and saved.details["encrypted"] is True
+
+
+class ScriptedLocator(ScriptedClaude):
+    """ScriptedClaude plus Tier 2 `locate`: answers with the on-screen control whose text is
+    `locate_pick` (None -> unsure). Its calls are kept apart from the Tier 3 `decide` calls."""
+
+    def __init__(self, locate_pick=None, pick=None, **kw):
+        super().__init__(pick=pick, **kw)
+        self.locate_pick = locate_pick
+        self.locate_calls = []
+
+    def locate(self, goal, page_text, elements):
+        self.locate_calls.append((goal, page_text, elements))
+        for e in elements:
+            if self.locate_pick and e.text.strip().lower() == self.locate_pick.lower():
+                return Decision(action="click", element=e.ref, reason=f"'{e.text}' is the control")
+        return Decision(action="unsure", element=None, reason="not on screen")
+
+
+def _locator_saw(nav):
+    return " ".join(g + t + " ".join(e.text + " ".join(e.options) for e in els) for g, t, els in nav.locate_calls)
+
+
+def test_tier2_relocate_finds_a_renamed_ais_link_in_one_call(tmp_path):
+    nav = ScriptedLocator(locate_pick="AIS")
+    agent = _agent(tmp_path, Person("2CJFN"), nav)
+    try:
+        _route(agent, ais_id="ais-menu-2027")         # the fixed route looks for a#AIS
+        agent.login(Credentials(PAN, "s3cret-Pass"))
+        saved = agent.fetch_ais()
+    finally:
+        agent.close()
+    assert saved.period == "FY2026-27"
+    assert agent.llm_steps == 1 and agent.llm_relocates == 1 and agent.llm_relocate_hits == 1
+    assert nav.calls == []                             # Tier 3 never needed
+    seen = _locator_saw(nav)
+    assert PAN not in seen and "Aarav" not in seen and "s3cret-Pass" not in seen
+    assert any("found the moved control in one step" in s["detail"] for s in agent.steps)
+
+
+def test_tier2_unsure_falls_through_to_the_tier3_loop(tmp_path):
+    # A renamed multi-level menu: the single-shot relocate can't point at one control, so the
+    # step-by-step decision loop takes over and still gets there, with no PII to either tier.
+    nav = ScriptedLocator(locate_pick=None,
+                          pick=["e-Filing Services", "Income Tax Returns", "View Filed Returns"])
+    agent = _agent(tmp_path, navigator=nav)
+    try:
+        _route(agent, efile="e-Filing Services")
+        agent.login(Credentials(PAN, "s3cret-Pass"))
+        result = agent.fetch_filed_returns(years=1)
+    finally:
+        agent.close()
+    assert result.years == ["2026-27"]
+    assert agent.llm_relocates >= 1 and agent.llm_relocate_hits == 0 and nav.calls
+    assert agent.llm_steps == agent.llm_relocates + len(nav.calls)
+    seen = _locator_saw(nav) + _claude_saw(nav)
+    assert PAN not in seen and "AARAV" not in seen.upper() and "SHARMA" not in seen.upper()
+    assert "s3cret-Pass" not in seen
+
+
+def test_tier2_never_clicks_a_blocked_control(tmp_path):
+    # The relocate answer is checked like any LLM move: "Log out" is refused, and Tier 3 goes on.
+    nav = ScriptedLocator(locate_pick="Log out", pick="AIS")
+    agent = _agent(tmp_path, Person("2CJFN"), nav)
+    try:
+        agent._context.add_init_script("""document.addEventListener('DOMContentLoaded', () => {
+            const b = document.createElement('button'); b.textContent = 'Log out';
+            b.onclick = () => { window.loggedOut = true; }; document.body.prepend(b); });""")
+        _route(agent, ais_id="ais-menu-2027")
+        agent.login(Credentials(PAN, "s3cret-Pass"))
+        saved = agent.fetch_ais()
+        logged_out = agent.page.evaluate("window.loggedOut === true")
+    finally:
+        agent.close()
+    assert saved.period == "FY2026-27"
+    assert not logged_out
+    assert agent.llm_relocates == 1 and agent.llm_relocate_hits == 0 and len(nav.calls) == 1
+    assert any("blocked action 'Log out'" in s["detail"] for s in agent.steps)
 
 
 def test_claude_finds_a_renamed_download_button_and_captcha_stays_human(tmp_path):

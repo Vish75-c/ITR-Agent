@@ -140,6 +140,7 @@ class RunExecutor:
                 # fallback means the fixed route missed an element -- a signal to update a selector.
                 summary["nav"] = {"mode": tf.get("NAVIGATION", "fixed"), "llm_calls": agent.llm_steps,
                                   "pii_scrubs": agent._pii_scrubs,
+                                  "relocates": agent.llm_relocates, "relocate_hits": agent.llm_relocate_hits,
                                   "deterministic": agent.llm_steps == 0}
                 if agent.llm_steps:
                     log.warning("Run %s used the LLM fallback %s time(s): the fixed route missed an "
