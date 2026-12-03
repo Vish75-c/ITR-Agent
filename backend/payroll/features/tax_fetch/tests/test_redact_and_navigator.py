@@ -1,7 +1,7 @@
 from types import SimpleNamespace
 
 from payroll.features.tax_fetch.navigator import ClaudeNavigator, Decision, Element, build_prompt
-from payroll.features.tax_fetch.redact import redact
+from payroll.features.tax_fetch.redact import redact, scan_for_pii
 
 
 def test_redact_hides_personal_data():
@@ -12,6 +12,41 @@ def test_redact_hides_personal_data():
                    "338419413257017", "0002", "priya.menon@example.com"):
         assert secret not in out, secret
     assert "Welcome back" in out and "AY 2026-27" == redact("AY 2026-27")
+
+
+def test_scan_for_pii_flags_identity_only():
+    # Real identifiers trip the guard; redacted text and ordinary numbers/section codes do not.
+    assert scan_for_pii("PAN BCDPM5678L here") == ["PAN"]
+    assert scan_for_pii("mail priya.menon@example.com") == ["email"]
+    assert scan_for_pii("Aadhaar 1234 5678 9012") == ["Aadhaar"]
+    assert scan_for_pii("Welcome Priya Menon", ["BCDPM5678L", "Priya Menon"]) == ["identity"]
+    # Clean: placeholders, a bare acknowledgement number, a section code, a financial year.
+    assert scan_for_pii("Welcome back [NAME]. PAN [PAN]. Filed u/s 139(1) for AY 2026-27") == []
+    assert scan_for_pii("Ack 338419413257017 under e-File", ["BCDPM5678L", "Priya Menon"]) == []
+
+
+def test_pii_guard_scrubs_anything_redaction_missed_before_the_llm():
+    # Build an agent far enough to exercise _guard_llm_payload with raw PII in the elements, as if
+    # _collect had failed to redact. The guard must scrub it so the navigator never sees identity.
+    from payroll.features.tax_fetch.agent import TaxPortalAgent
+    from payroll.features.tax_fetch.config import AgentConfig
+    agent = TaxPortalAgent.__new__(TaxPortalAgent)
+    agent._sensitive = ["BCDPM5678L", "Priya Menon"]
+    agent._pii_scrubs = 0
+    agent._records = []
+    agent._record = lambda *a, **k: agent._records.append(a)
+    raw = [Element(1, "button", "Download for Priya Menon (BCDPM5678L)"),
+           Element(2, "link", "mail priya.menon@example.com", options=("Aadhaar 1234 5678 9012",))]
+    pt, els, hist, tabs = agent._guard_llm_payload(
+        "Reach View Filed Returns", "Welcome Priya Menon, PAN BCDPM5678L", raw,
+        ["On 'Priya Menon' you clicked"], ["https://portal/ Priya Menon"])
+    leaked = scan_for_pii(" ".join([pt, *(e.text for e in els), *(o for e in els for o in e.options),
+                                    *hist, *tabs]), agent._sensitive)
+    assert leaked == [], leaked
+    assert agent._pii_scrubs == 1
+    for secret in ("Priya", "Menon", "BCDPM5678L", "priya.menon@example.com", "1234 5678 9012"):
+        assert all(secret not in x for x in [pt, *hist, *tabs] + [e.text for e in els]
+                   + [o for e in els for o in e.options]), secret
 
 
 class FakeMessages:

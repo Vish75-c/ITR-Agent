@@ -91,7 +91,7 @@ TAX_FETCH = {
     "CAPTCHA_MODE": os.environ.get("TAX_FETCH_CAPTCHA_MODE", "test"),  # test | ocr (Tesseract) | auto (Claude Code) | human
     "OTP_MODE": os.environ.get("TAX_FETCH_OTP_MODE", "test"),          # test | human
     "LLM": os.environ.get("TAX_FETCH_LLM", "auto"),                    # auto | api | cli | relay | none
-    "NAVIGATION": os.environ.get("TAX_FETCH_NAVIGATION", "llm"),       # llm | fixed
+    "NAVIGATION": os.environ.get("TAX_FETCH_NAVIGATION", "fixed"),     # fixed (deterministic) | llm
     # Off for mock portals with fictional accounts. A real deployment MUST set this to 1
     # (DPDP Act, 2023): then every customer needs a recorded consent before any run.
     "REQUIRE_CONSENT": os.environ.get("TAX_FETCH_REQUIRE_CONSENT", "0") == "1",

@@ -27,3 +27,33 @@ def redact(text, extra=()):
     for pattern, repl in _PATTERNS:
         text = pattern.sub(repl, text)
     return text
+
+
+# Identity markers the guard refuses to let reach the LLM: a real PAN, an email, an Aadhaar, and
+# the taxpayer's own name/PAN (passed in `sensitive`). Amounts and bare numbers are redacted by
+# redact() but are not identity, so the guard does not trip on them.
+_PII_SCAN = [
+    (re.compile(r"\b[A-Z]{5}[0-9]{4}[A-Z]\b"), "PAN"),
+    (re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+"), "email"),
+    (re.compile(r"\b\d{4}[ -]?\d{4}[ -]?\d{4}\b"), "Aadhaar"),
+    (re.compile(r"\b\d{12}\b"), "Aadhaar"),
+]
+
+
+def scan_for_pii(text, sensitive=()):
+    """Personal-data markers found in `text`, as a sorted list of kinds; empty means clean.
+
+    Used by the LLM-payload guard (and its test) as a last check that redact() left nothing
+    identifying before anything is sent to the model."""
+    found = set()
+    for pattern, kind in _PII_SCAN:
+        if pattern.search(text):
+            found.add(kind)
+    for value in sensitive:
+        value = (value or "").strip()
+        if len(value) >= 3 and re.search(re.escape(value), text, re.I):
+            found.add("identity")
+            continue
+        if any(len(p) >= 3 and re.search(rf"\b{re.escape(p)}\b", text, re.I) for p in value.split()):
+            found.add("identity")
+    return sorted(found)

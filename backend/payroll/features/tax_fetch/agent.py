@@ -31,7 +31,7 @@ from .config import AgentConfig
 from .errors import AgentStopped
 from .captcha_ocr import make_tesseract_reader
 from .navigator import CaptchaUnavailable, Element, NavigatorError, make_captcha_reader
-from .redact import redact
+from .redact import redact, scan_for_pii
 
 # Pages the fixed script knows, by <body data-page="...">.
 STOP_PAGES = {
@@ -183,6 +183,7 @@ class TaxPortalAgent:
         self.ask_human = ask_human
         self.steps = []
         self.llm_steps = 0
+        self._pii_scrubs = 0          # times the PII guard had to re-redact before the LLM
         self.portal_name = None
         self._fallback_noted = False
         self._sensitive = []
@@ -1052,6 +1053,30 @@ class TaxPortalAgent:
                 history.append(f"The agent checked: this is page '{self._page_id()}', not the goal yet.")
         raise self._stop("unexpected_screen", f"Could not reach '{target}' after {max_hops} moves.")
 
+    def _guard_llm_payload(self, goal, page_text, elements, history, tabs):
+        """Last check before anything reaches the LLM: the payload must carry no identity (PAN,
+        email, Aadhaar, or the taxpayer's own name/PAN). _collect already redacts; this proves it,
+        re-redacts anything that slipped through, and stops the run if it still cannot be cleaned.
+        The goal strings are fixed code, never personal data."""
+        def blob(pt, els, hist, tbs):
+            return " ".join([goal, pt, *(e.text for e in els), *(o for e in els for o in e.options),
+                             *map(str, hist), *tbs])
+        if not scan_for_pii(blob(page_text, elements, history, tabs), self._sensitive):
+            return page_text, elements, history, tabs
+        self._pii_scrubs += 1
+        self._record("llm", "ok", "PII guard: re-redacting personal data the fixed redaction missed "
+                                  "before sending anything to the LLM.")
+        scrub = lambda s: redact(str(s), self._sensitive)
+        page_text = scrub(page_text)
+        elements = [Element(e.ref, e.role, scrub(e.text), e.opens_menu, e.menu_open,
+                            tuple(scrub(o) for o in e.options)) for e in elements]
+        history = [scrub(h) for h in history]
+        tabs = [scrub(t) for t in tabs]
+        if scan_for_pii(blob(page_text, elements, history, tabs), self._sensitive):
+            raise self._stop("pii_guard", "Personal data could not be fully redacted for the LLM; "
+                                          "stopping rather than risk sending it.")
+        return page_text, elements, history, tabs
+
     def _llm_step(self, goal, history=(), page=None):
         """Ask the navigator for one move, check it, do it. Returns a one-line note of the move
         (what was done and what the agent saw afterwards), for the LLM's next turn.
@@ -1075,8 +1100,9 @@ class TaxPortalAgent:
             real_portal._settle(tab, 15000, 500)
         elements, page_text = self._collect(tab)
         tabs = self._open_tabs()
+        page_text, elements, history, tabs = self._guard_llm_payload(goal, page_text, elements, list(history), tabs)
         try:
-            decision = self.navigator.decide(goal, page_text, elements, history=list(history), tabs=tabs)
+            decision = self.navigator.decide(goal, page_text, elements, history=history, tabs=tabs)
         except NavigatorError as e:
             raise self._stop("llm_error", str(e)) from e
         act = decision.action

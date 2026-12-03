@@ -99,9 +99,10 @@ class AgentConfig:
     llm: str = field(default_factory=lambda: os.environ.get("TAX_FETCH_LLM", "auto"))
     llm_model: str = field(default_factory=lambda: os.environ.get("TAX_FETCH_LLM_MODEL", "claude-opus-5-5"))
     llm_effort: str = field(default_factory=lambda: os.environ.get("TAX_FETCH_LLM_EFFORT", "medium"))
-    # llm: Claude chooses every move to the AIS page / View Filed Returns (default).
-    # fixed: known menu clicks; Claude only on screens the script does not recognise.
-    navigation: str = field(default_factory=lambda: os.environ.get("TAX_FETCH_NAVIGATION", "llm"))
+    # fixed: deterministic route -- known selectors/clicks for every step (default). The LLM is
+    #   used only when a fixed step cannot find its element (a layout change); see _llm_assist.
+    # llm: Claude chooses every move to the AIS page / View Filed Returns.
+    navigation: str = field(default_factory=lambda: os.environ.get("TAX_FETCH_NAVIGATION", "fixed"))
     # On a real portal every move (login, menus, download) may go through the LLM, so allow
     # more steps than the mock route needs.
     max_llm_steps: int = field(default_factory=lambda: int(os.environ.get("TAX_FETCH_MAX_LLM_STEPS", "10")))

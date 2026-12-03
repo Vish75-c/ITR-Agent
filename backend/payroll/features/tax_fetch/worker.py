@@ -89,7 +89,7 @@ class RunExecutor:
         options = {"portal_url": portal, "media_dir": self.db(lambda: customer.media_dir),
                    "screenshot_dir": Path(settings.MEDIA_ROOT) / "tax_fetch" / "_screens",
                    "captcha_mode": tf["CAPTCHA_MODE"], "otp_mode": tf["OTP_MODE"],
-                   "navigation": tf.get("NAVIGATION", "llm"),
+                   "navigation": tf.get("NAVIGATION", "fixed"),
                    "portal_kind": tf.get("PORTAL_KIND", "auto")}
         config = AgentConfig(**{**options, **self.config_overrides})
         agent = TaxPortalAgent(config, navigator=self.navigator_factory(),
@@ -136,6 +136,14 @@ class RunExecutor:
                     summary = self._fetch_both(run, agent, do_ais, do_returns)
                 if agent.portal_name:   # the live portal may only show the name on the AIS tab
                     self.db(services.sync_name_from_portal, customer, agent.portal_name)
+                # Navigation telemetry: deterministic by default, so llm_calls should be 0. Any
+                # fallback means the fixed route missed an element -- a signal to update a selector.
+                summary["nav"] = {"mode": tf.get("NAVIGATION", "fixed"), "llm_calls": agent.llm_steps,
+                                  "pii_scrubs": agent._pii_scrubs,
+                                  "deterministic": agent.llm_steps == 0}
+                if agent.llm_steps:
+                    log.warning("Run %s used the LLM fallback %s time(s): the fixed route missed an "
+                                "element -- selector may need updating.", run.pk, agent.llm_steps)
         except AgentStopped as e:
             if e.code in BLOCKING_CODES:
                 self.db(services.block_login, customer, f"{e.code}: {e.message}")
