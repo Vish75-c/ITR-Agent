@@ -39,7 +39,7 @@ TAX_FETCH_PASSWORD='Test@1234' .venv/bin/python -m payroll.features.tax_fetch.cl
 ```
 
 Flags: `--navigation llm|fixed`, `--headed` shows the browser, `--no-llm` never calls Claude, `--human-otp` asks you for the OTP,
-`--human-captcha` saves the CAPTCHA image, opens it and asks you to type it, `--ocr-captcha` reads it with Tesseract, `--fy` picks the year
+`--human-captcha` saves the CAPTCHA image, opens it and asks you to type it, `--auto-captcha` reads it with the Claude Code CLI, `--fy` picks the year
 (default: the latest).
 
 ### CAPTCHA and the downloaded file
@@ -47,36 +47,33 @@ Flags: `--navigation llm|fixed`, `--headed` shows the browser, `--no-llm` never 
 | Step | What the agent does |
 |---|---|
 | CAPTCHA, test mode (`TAX_FETCH_CAPTCHA_MODE=test`) | types `TEST01` once; if the portal rejects it, stop with `captcha_rejected` (the portal is probably not in test mode) |
-| CAPTCHA, ocr mode (`TAX_FETCH_CAPTCHA_MODE=ocr`) | screenshots the image, cleans it and reads it with Tesseract on this machine ([captcha_ocr.py](captcha_ocr.py), free, no API key); up to `TAX_FETCH_CAPTCHA_OCR_TRIES` (5) tries, each with a fresh image, then a person (up to 3 more) if one is available, otherwise stop with `captcha_rejected` |
+| CAPTCHA, ddddocr mode (`TAX_FETCH_CAPTCHA_MODE=ddddocr`; on a live portal also `test`) | keeps only the black text (the AIS lines are coloured) and reads it with ddddocr on this machine ([captcha_dddd.py](captcha_dddd.py), free, no API key, no network); up to `TAX_FETCH_CAPTCHA_MACHINE_TRIES` (3) tries, each with a fresh image, then a person (up to 3 more) if one is available, otherwise stop with `captcha_rejected` |
+| CAPTCHA, auto mode (`TAX_FETCH_CAPTCHA_MODE=auto`) | screenshots the image and the Claude Code CLI reads it; up to `TAX_FETCH_CAPTCHA_MACHINE_TRIES` (3) tries, each with a fresh image, then a person (up to 3 more) if one is available, otherwise stop with `captcha_rejected` |
 | CAPTCHA, human mode | screenshots the image and asks a person; up to 3 tries, each with a fresh image |
 | Portal in `CAPTCHA_MODE=off` | no popup appears; the agent takes the download straight away |
 | Download | listens for Playwright's download event, then saves to a temp folder |
 | Check | valid JSON, `pan` and `financial_year` match the request, all sections present; otherwise stop with `file_check_failed` and keep the file in `media/tax_fetch/_rejected/` |
 | Save | moves it into `media/tax_fetch/<PAN>/FY<year>/` (folders `0700`, files `0600`) and returns a `SavedFile` with path, size, SHA-256 and time taken |
 
-### Reading the CAPTCHA with Tesseract (ocr mode)
+### Reading the CAPTCHA with ddddocr
 
-Install Tesseract once (`brew install tesseract`; the Docker image already has `tesseract-ocr`) and
-set `TAX_FETCH_CAPTCHA_MODE=ocr` in `backend/.env`. For each CAPTCHA image, [captcha_ocr.py](captcha_ocr.py):
+[ddddocr](https://github.com/sml2h3/ddddocr) is a free OCR model that runs locally. It needs
+onnxruntime, which does not install on Python 3.15, so it runs in a helper process
+([captcha_dddd_helper.py](captcha_dddd_helper.py)) under its own Python 3.12 venv,
+`backend/.venv-captcha` (`./start.sh` creates it from `requirements-captcha.txt`; the Docker
+image installs it directly). Only the CAPTCHA picture goes to the helper.
 
-1. flattens it to grayscale at a fixed height (70 px), with auto-contrast (inverted if the text is light on dark)
-2. binarises it (Otsu threshold)
-3. finds the long strike-through lines and erases them, except where they cross a character
-4. splits the ink into characters (to `TAX_FETCH_CAPTCHA_LENGTH` of them, when set)
-5. reads each character alone with Tesseract (`--psm 10`, only `TAX_FETCH_CAPTCHA_CHARSET`) at
-   seven rotations from -24° to +24°, and keeps the most confident reading
+The helper keeps only near-black pixels (`TAX_FETCH_DDDDOCR_BLACK_CUTOFF`, 120), which removes
+the AIS CAPTCHA's coloured lines, then ddddocr reads it. On the two live AIS CAPTCHAs it was
+tested on it read both right (the old Tesseract reader read neither; it was removed, and
+`TAX_FETCH_CAPTCHA_MODE=ocr` now means ddddocr on a live portal). The first read takes ~4 s
+while the model loads, later ones ~0.1 s. If the helper is missing, CAPTCHAs go to a person.
 
 | Setting | Default |
 |---|---|
-| `TAX_FETCH_CAPTCHA_CHARSET` | `A-Z0-9`; the local mock: its own alphabet (no `I O 0 1`) |
-| `TAX_FETCH_CAPTCHA_LENGTH` | any; the local mock: 6 |
-| `TAX_FETCH_CAPTCHA_OCR_TRIES` | 5 answers per CAPTCHA before a person takes over |
-
-On 200 mock-portal CAPTCHAs it reads about 78% of characters and 1 in 3 whole CAPTCHAs right on
-the first try (about 2 s each). Because each rejection brings a fresh image, 5 tries get most
-through. To tune it on another site's images: `TesseractCaptchaReader(...).read_detail(png)`
-returns the reading with a confidence per character, and `mask_image(clean(png))` shows the
-cleaned image.
+| `TAX_FETCH_CAPTCHA_MACHINE_TRIES` | 3 answers per CAPTCHA before a person takes over |
+| `TAX_FETCH_DDDDOCR_PYTHON` | the Python with ddddocr (default: this one if it has it, else `backend/.venv-captcha`) |
+| `TAX_FETCH_DDDDOCR_BLACK_CUTOFF` | 120: pixels darker than this count as text |
 
 ### How many years, which files
 

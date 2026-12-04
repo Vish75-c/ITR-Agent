@@ -54,6 +54,17 @@ if [ ! -x backend/.venv/bin/python ]; then
   backend/.venv/bin/python -m playwright install chromium
   ok "backend venv + Chromium"
 fi
+# The CAPTCHA reader (ddddocr) needs Python 3.12: onnxruntime does not install on newer Pythons.
+if [ ! -x backend/.venv-captcha/bin/python ]; then
+  if command -v python3.12 >/dev/null; then
+    python3.12 -m venv backend/.venv-captcha \
+      && backend/.venv-captcha/bin/pip install -q -r backend/requirements-captcha.txt \
+      && ok "CAPTCHA reader (ddddocr) venv" \
+      || { rm -rf backend/.venv-captcha; echo "  ! ddddocr did not install; live CAPTCHAs will go to a person"; }
+  else
+    echo "  ! python3.12 not found (brew install python@3.12); live CAPTCHAs will go to a person"
+  fi
+fi
 [ -d frontend/node_modules ] || { (cd frontend && npm install --silent); ok "staff app packages"; }
 
 if [ ! -f backend/.env ]; then

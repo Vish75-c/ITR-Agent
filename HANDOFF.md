@@ -28,8 +28,8 @@ Gotchas:
 - Live-portal runs go to the Docker worker; watch `docker compose logs -f worker`.
 
 ## What was built this session (all working)
-1. **Tesseract OCR CAPTCHA** (`captcha_ocr.py`, `TAX_FETCH_CAPTCHA_MODE=ocr`) — free local CAPTCHA
-   reader; falls back to a person. On the live portal the CAPTCHA goes to the "Needs you" inbox.
+1. **Tesseract OCR CAPTCHA** — since removed (it read none of the live AIS CAPTCHAs);
+   `TAX_FETCH_CAPTCHA_MODE=ocr` now means a person. On the live portal the CAPTCHA goes to the "Needs you" inbox.
 2. **Filed returns = Receipt + JSON, ITR PDF built from the JSON in-memory** (`itr_pdf.py`, reportlab).
    Skips the portal's ~90s official Form PDF. New file kind `itr_form_json` ("ITR (from JSON)").
    Default `TAX_FETCH_RETURN_DOCS=receipt,json`, `TAX_FETCH_RETURN_FORM_FROM_JSON=1`.
@@ -109,14 +109,12 @@ Progress against the 6-phase plan:
 - `.../real_portal.py` — live-portal Playwright (login, menus, AIS, returns, downloads, CAPTCHA,
   `click_advance`, `download_error/download_queued`, `open_ais_statement`).
 - `.../itr_pdf.py` — builds the ITR PDF from the filed JSON.
-- `.../captcha_ocr.py` — Tesseract CAPTCHA reader.
 - `.../redact.py` — `redact()` + `scan_for_pii()` (the PII guard's scanner).
 - `.../worker.py` — run executor; `_fetch_both`, nav telemetry, `RunExecutor` (DB marshalled via a
   single-thread pool, so multi-thread DB writes are safe).
 - `.../config.py` + `backend/config/settings.py` — all `TAX_FETCH_*` settings and defaults.
 - Tests: `.../tests/test_real_portal.py` (fake live portal), `test_agent_portal.py` (mock),
-  `test_queue_api.py` (worker/queue), `test_itr_pdf.py`, `test_redact_and_navigator.py`,
-  `test_captcha_ocr.py`.
+  `test_queue_api.py` (worker/queue), `test_itr_pdf.py`, `test_redact_and_navigator.py`.
 
 ## Notes / gotchas for the next session
 - A test account **AQHPV3352M (Akshay Verma)** is the pathological large account — use it to test the

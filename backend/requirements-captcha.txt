@@ -1,0 +1,3 @@
+# CAPTCHA reader (captcha_dddd.py). Installed in its own Python 3.12 venv, backend/.venv-captcha,
+# because onnxruntime does not install on newer Pythons; the Docker image (Python 3.12) installs it directly.
+ddddocr==1.6.1

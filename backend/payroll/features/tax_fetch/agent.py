@@ -27,9 +27,9 @@ from playwright.sync_api import sync_playwright
 from . import checks, real_portal, storage
 from .checks import (CheckFailed, check_ais_download, check_ais_json, check_ais_pdf, check_return_download, check_return_json,
                      check_return_pdf)
-from .config import AgentConfig
+from .captcha_dddd import make_ddddocr_reader
+from .config import MACHINE_CAPTCHA_MODES, AgentConfig
 from .errors import AgentStopped
-from .captcha_ocr import make_tesseract_reader
 from .navigator import CaptchaUnavailable, Element, NavigatorError, make_captcha_reader
 from .redact import redact, scan_for_pii
 
@@ -205,7 +205,7 @@ class TaxPortalAgent:
         self._names = real_portal.NameCollector()
         self._llm_switch_to = None   # a tab the LLM asked to work in (switch_tab)
         self.last_llm_action = None
-        self._captcha_reader = None          # built lazily, only in "ocr" / "auto" CAPTCHA mode
+        self._captcha_reader = None          # built lazily, only in "ddddocr" / "auto" CAPTCHA mode
         self._captcha_answers = 0            # answers given for the current download's CAPTCHA
         self._captcha_reader_built = False
         self._downloads = []
@@ -443,15 +443,14 @@ class TaxPortalAgent:
         return self.ask_human("otp", "Enter the OTP the income-tax portal sent to the taxpayer", None)
 
     def _get_captcha_reader(self):
-        """The machine CAPTCHA reader, built once: Tesseract in 'ocr' mode, the Claude Code CLI
+        """The machine CAPTCHA reader, built once: ddddocr in 'ddddocr' mode, the Claude Code CLI
         in 'auto' mode. None in other modes, or if the tool is not installed; the caller then
         falls back to a person."""
         if not self._captcha_reader_built:
             self._captcha_reader_built = True
             mode = self.config.effective_captcha_mode()
-            if mode == "ocr":
-                self._captcha_reader = make_tesseract_reader(self.config.effective_captcha_charset(),
-                                                             self.config.effective_captcha_length())
+            if mode == "ddddocr":
+                self._captcha_reader = make_ddddocr_reader()
             elif mode == "auto":
                 self._captcha_reader = make_captcha_reader("auto", model=self.config.captcha_model)
         return self._captcha_reader
@@ -460,16 +459,15 @@ class TaxPortalAgent:
         return getattr(self._captcha_reader, "name", "Claude Code")
 
     def _auto_captcha(self):
-        """True if CAPTCHAs should be read by a machine ('ocr' or 'auto' mode, reader installed)."""
-        return self.config.effective_captcha_mode() in ("ocr", "auto") and self._get_captcha_reader() is not None
+        """True if CAPTCHAs should be read by a machine ('ddddocr' / 'auto' mode, reader installed)."""
+        return (self.config.effective_captcha_mode() in MACHINE_CAPTCHA_MODES
+                and self._get_captcha_reader() is not None)
 
     def _machine_captcha_tries(self):
         """Answers the machine reader may submit for one CAPTCHA before a person takes over."""
         if not self._auto_captcha():
             return 0
-        if self.config.effective_captcha_mode() == "ocr":
-            return max(1, self.config.captcha_ocr_tries)
-        return self.config.max_human_captcha_tries
+        return max(1, self.config.captcha_machine_tries)
 
     def _captcha_tries(self):
         """Total CAPTCHA answers allowed for one download: the reader's, then a person's."""
@@ -482,7 +480,7 @@ class TaxPortalAgent:
         return self._ask_captcha if (self.ask_human or self._auto_captcha()) else None
 
     def _ask_captcha(self, image):
-        """Live portal CAPTCHA. In 'ocr' / 'auto' mode the reader (Tesseract / Claude Code CLI)
+        """Live portal CAPTCHA. In 'ddddocr' / 'auto' mode the reader (ddddocr / Claude Code CLI)
         reads the image and the agent types it, for up to _machine_captcha_tries() answers;
         after that (or if the reader cannot read it) it goes to a person in the 'Needs you' inbox."""
         self._captcha_answers += 1
@@ -1039,16 +1037,16 @@ class TaxPortalAgent:
     def _solve_captcha(self):
         """Fill the CAPTCHA popup and press Proceed.
 
-        test: one try with the portal's canned answer. ocr / auto: Tesseract / the Claude Code
+        test: one try with the portal's canned answer. ddddocr / auto: ddddocr / the Claude Code
         CLI reads the image and the agent types it, retrying on a fresh image each time the
         portal rejects it, then hands over to a person if one is available. human: show the
         image to a person in the 'Needs you' inbox. A rejected answer reloads the image, so
         each retry reads a new one."""
         mode = self.config.effective_captcha_mode()
-        machine = mode in ("ocr", "auto")
+        machine = mode in MACHINE_CAPTCHA_MODES
         reader = self._get_captcha_reader() if machine else None
         if machine and reader is None:                 # asked for, but the tool is not installed
-            tool = "Tesseract (brew install tesseract)" if mode == "ocr" else "Claude Code CLI"
+            tool = "ddddocr (run ./start.sh to set it up)" if mode == "ddddocr" else "Claude Code CLI"
             self._record("captcha", "ok", f"No {tool} for reading the CAPTCHA; asking a person")
             mode, machine = "human", False
         name = self._reader_name() if machine else ""

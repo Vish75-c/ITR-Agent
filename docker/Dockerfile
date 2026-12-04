@@ -14,11 +14,9 @@ ENV PYTHONUNBUFFERED=1 \
     DISPLAY=:99
 
 # Xvfb (the virtual screen) + xdpyinfo (readiness check) + a base font. Most browser
-# libraries are already in the Playwright base image. tesseract-ocr reads CAPTCHAs locally
-# in TAX_FETCH_CAPTCHA_MODE=ocr.
+# libraries are already in the Playwright base image.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends xvfb x11-utils fonts-liberation curl ca-certificates gnupg \
-    tesseract-ocr \
  && rm -rf /var/lib/apt/lists/*
 
 # Node.js + the Claude Code CLI, so the worker can navigate via `claude -p`
@@ -37,8 +35,8 @@ RUN curl -fsSL https://deb.nodesource.com/setup_20.x | bash - \
 WORKDIR /app/backend
 
 # Python deps first so the layer is cached unless requirements change.
-COPY backend/requirements.txt ./requirements.txt
-RUN pip install --no-cache-dir -r requirements.txt \
+COPY backend/requirements.txt backend/requirements-captcha.txt ./
+RUN pip install --no-cache-dir -r requirements.txt -r requirements-captcha.txt \
  && python -m playwright install chromium
 
 # App code. Secrets (backend/.env) and downloads (media/) are provided at run time via

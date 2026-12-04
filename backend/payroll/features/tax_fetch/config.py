@@ -9,6 +9,9 @@ def _env_bool(name, default):
     return os.environ.get(name, str(default)).strip().lower() in ("1", "true", "yes")
 
 
+# CAPTCHA modes where a machine reads the image (then a person, when one is available).
+MACHINE_CAPTCHA_MODES = ("ddddocr", "auto")
+
 @dataclass
 class AgentConfig:
     portal_url: str = field(default_factory=lambda: os.environ.get("TAX_PORTAL_URL", "http://localhost:8300"))
@@ -39,23 +42,20 @@ class AgentConfig:
     # test: type the portal's test OTP / CAPTCHA; human: ask a person.
     otp_mode: str = field(default_factory=lambda: os.environ.get("TAX_FETCH_OTP_MODE", "test"))
     test_otp: str = field(default_factory=lambda: os.environ.get("TAX_FETCH_TEST_OTP", "123456"))
-    # CAPTCHA: test = type the portal's test answer (local mock only); ocr = clean the image
-    # and read it with Tesseract on this machine (free, see captcha_ocr.py); auto = read the
-    # image with the Claude Code CLI; human = show the image to a person. In ocr and auto
+    # CAPTCHA: test = type the portal's test answer (local mock only; on a live portal it means
+    # ddddocr); ddddocr = read the image with ddddocr on this machine (free, see captcha_dddd.py);
+    # auto = read it with the Claude Code CLI; human = show it to a person. In ddddocr and auto
     # mode a CAPTCHA the reader cannot get through goes to a person when one is available.
+    # (The old 'ocr' mode, Tesseract, was removed: it read none of the live AIS CAPTCHAs.)
     captcha_mode: str = field(default_factory=lambda: os.environ.get("TAX_FETCH_CAPTCHA_MODE", "test"))
     test_captcha: str = field(default_factory=lambda: os.environ.get("TAX_FETCH_TEST_CAPTCHA", "TEST01"))
     # auto mode only: the Claude Code model that reads the CAPTCHA image. Empty = the CLI's
     # own default (the logged-in account's model), which needs no API key.
     captcha_model: str = field(default_factory=lambda: os.environ.get("TAX_FETCH_CAPTCHA_MODEL", "") or None)
-    # ocr mode: the characters the CAPTCHA can contain and how many it has (empty = any count).
-    # Empty charset = A-Z and 0-9; on the local mock portal both default to its CAPTCHA (6 of
-    # A-Z/2-9 without I, O, 0, 1).
-    captcha_charset: str = field(default_factory=lambda: os.environ.get("TAX_FETCH_CAPTCHA_CHARSET", "").strip().upper())
-    captcha_length: int = field(default_factory=lambda: int(os.environ.get("TAX_FETCH_CAPTCHA_LENGTH", "0") or 0))
-    # ocr mode: answers Tesseract may submit for one CAPTCHA (each rejection shows a fresh image)
-    # before it goes to a person.
-    captcha_ocr_tries: int = field(default_factory=lambda: int(os.environ.get("TAX_FETCH_CAPTCHA_OCR_TRIES", "5")))
+    # ddddocr / auto mode: answers the machine reader may submit for one CAPTCHA (each rejection shows a
+    # fresh image) before it goes to a person.
+    captcha_machine_tries: int = field(
+        default_factory=lambda: int(os.environ.get("TAX_FETCH_CAPTCHA_MACHINE_TRIES", "3")))
     max_human_captcha_tries: int = 3
     # How many more times to press Continue when the live portal answers "Request is not
     # authenticated" (EF500023) to the password step. EF500023 is the portal's session
@@ -142,26 +142,14 @@ class AgentConfig:
         return self.otp_mode if self._is_local_portal() else "human"
 
     def effective_captcha_mode(self):
-        """A real portal's CAPTCHA cannot be answered with a canned test string, so a non-local
-        portal never uses 'test': 'ocr' (Tesseract) and 'auto' (Claude Code CLI) still read the
-        image, and anything else falls back to a person. The local mock keeps whatever mode is set."""
-        if self._is_local_portal():
+        """A real portal's CAPTCHA cannot be answered with a canned test string, so on a live
+        portal 'test' (and the removed 'ocr') means ddddocr. 'ddddocr', 'auto' and 'human' are
+        kept everywhere; on the local mock anything else means a person."""
+        if self.captcha_mode in MACHINE_CAPTCHA_MODES or self.captcha_mode == "human":
             return self.captcha_mode
-        return self.captcha_mode if self.captcha_mode in ("ocr", "auto") else "human"
-
-    # The bundled mock portal's CAPTCHA (mock_tax_portal/backend/captcha.py).
-    MOCK_CAPTCHA_CHARSET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
-    MOCK_CAPTCHA_LENGTH = 6
-
-    def effective_captcha_charset(self):
-        if self.captcha_charset:
-            return self.captcha_charset
-        return self.MOCK_CAPTCHA_CHARSET if self._is_local_portal() else None
-
-    def effective_captcha_length(self):
-        if self.captcha_length:
-            return self.captcha_length
-        return self.MOCK_CAPTCHA_LENGTH if self._is_local_portal() else None
+        if self._is_local_portal():
+            return "test" if self.captcha_mode == "test" else "human"
+        return "ddddocr"
 
 
 @dataclass(frozen=True)

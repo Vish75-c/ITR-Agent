@@ -10,7 +10,6 @@ seleniumbase>=4.59  # stealth browser for the real portal (TAX_FETCH_STEALTH=1)
 pydantic>=2.0
 pypdf>=5.0
 reportlab>=4.0  # the ITR PDF built from the filed JSON (itr_pdf.py)
-pillow>=11.0  # CAPTCHA image pre-processing for Tesseract (TAX_FETCH_CAPTCHA_MODE=ocr)
 
 # Tests
 pytest>=8.0

@@ -319,6 +319,9 @@ def _claude_saw(claude):
 
 
 def _agent(tmp_path, person=None, navigator=None, ais_docs=("json",), **cfg):
+    # These tests are about the route and a person answering the CAPTCHA: on a live portal
+    # the default mode now reads it with ddddocr first (test_captcha_dddd.py covers that).
+    cfg.setdefault("captcha_mode", "human")
     # JSON only: these tests are about the route; all three documents are covered by
     # test_filed_returns_all_three_documents_when_configured.
     config = AgentConfig(portal_url=LOGIN_URL, headless=True, media_dir=tmp_path / "media",
@@ -457,7 +460,7 @@ def test_captcha_rejected_three_times_stops(tmp_path):
 
 
 class FakeOcr:
-    name = "Tesseract OCR"
+    name = "Fake reader"
 
     def __init__(self, *answers):
         self.answers, self.images = list(answers), []
@@ -470,7 +473,7 @@ class FakeOcr:
 def _ocr_agent(tmp_path, ocr, person=None, tries=5):
     config = AgentConfig(portal_url=LOGIN_URL, headless=True, media_dir=tmp_path / "media",
                          screenshot_dir=tmp_path / "screens", stealth=False, return_docs=("json",),
-                         ais_docs=("json",), captcha_mode="ocr", captcha_ocr_tries=tries)
+                         ais_docs=("json",), captcha_mode="auto", captcha_machine_tries=tries)
     agent = TaxPortalAgent(config, ask_human=person)
     agent._captcha_reader, agent._captcha_reader_built = ocr, True
     agent.start()

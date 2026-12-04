@@ -88,7 +88,7 @@ TAX_FETCH = {
     "PORTAL_URL": os.environ.get("TAX_PORTAL_URL", "http://localhost:8300"),
     # mock (bundled TaxDesk) | real (e.g. incometax.gov.in) | auto (detect on first page).
     "PORTAL_KIND": os.environ.get("TAX_FETCH_PORTAL_KIND", "auto"),
-    "CAPTCHA_MODE": os.environ.get("TAX_FETCH_CAPTCHA_MODE", "test"),  # test | ocr (Tesseract) | auto (Claude Code) | human
+    "CAPTCHA_MODE": os.environ.get("TAX_FETCH_CAPTCHA_MODE", "test"),  # test (live portal: ddddocr) | ddddocr | auto (Claude Code) | human
     "OTP_MODE": os.environ.get("TAX_FETCH_OTP_MODE", "test"),          # test | human
     "LLM": os.environ.get("TAX_FETCH_LLM", "auto"),                    # auto | api | cli | relay | none
     "NAVIGATION": os.environ.get("TAX_FETCH_NAVIGATION", "fixed"),     # fixed (deterministic) | llm

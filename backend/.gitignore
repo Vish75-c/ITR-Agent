@@ -1,4 +1,5 @@
 .venv/
+.venv-captcha/
 __pycache__/
 .pytest_cache/
 .env
