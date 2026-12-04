@@ -510,11 +510,98 @@ def _find_ais_tab(context, page):
     return None
 
 
+# AIS first loads /portal/access, which normally hands over to /complianceportal/... by itself
+# within a few seconds. Sometimes it stays there instead and shows "It seems there is a network
+# issue currently. Please navigate to AIS again, or try again after some time." with an "Ok" that
+# closes the tab (runs #113-#128). That dialog is never clicked: the agent stops AIS as soon as
+# it shows (fail fast), records the network calls the handover made (to find the cause), and the
+# worker tries AIS once more after the filed returns.
+AIS_ACCESS_RE = re.compile(r"ais\.insight\.gov\.in/portal/access", I)
+AIS_ACCESS_FAIL_RE = re.compile(r"network issue|navigate to AIS again|try again after some time", I)
+AIS_ACCESS_WAIT_MS = 20000       # the longest a normal handover is given (one with no message)
+
+
 def open_ais_portal(context, page, log, assist=None):
     """e-Filing menu -> AIS. Returns the AIS tab (a new page on ais.insight.gov.in).
 
     If the menu or its AIS link is not where it used to be, `assist` (Claude) finds the way
-    and code checks that an AIS tab opened."""
+    and code checks that an AIS tab opened. An AIS tab that stays on its access page is
+    closed and PortalStop("ais_access") raised at once, with the handover's network calls."""
+    net = _HandoverNetLog(context)
+    try:
+        return _open_ais_once(context, page, log, assist)
+    except PortalStop as e:
+        if e.code == "ais_access":
+            log("  AIS handover network calls:\n" + net.report())
+            for p in list(context.pages):
+                if p is not page and not p.is_closed() and AIS_HOST_RE.search(p.url):
+                    try:
+                        p.close()
+                    except PWError:
+                        pass
+        raise
+    finally:
+        net.stop()
+
+
+class _HandoverNetLog:
+    """Records the page and API calls made while AIS opens (both portals' hosts), so a failed
+    handover shows which call failed and what it answered. Query strings are dropped and long
+    token-like strings masked; the agent's redaction then removes PAN and name."""
+
+    HOSTS = re.compile(r"(ais\.insight\.gov\.in|incometax\.gov\.in)", I)
+    KINDS = {"document", "xhr", "fetch"}
+    TOKEN_RE = re.compile(r"[A-Za-z0-9_\-.=+/]{24,}")
+
+    def __init__(self, context):
+        self.context, self.calls = context, []
+        self._on_response = lambda r: self._add(r.request, response=r)
+        self._on_failed = lambda q: self._add(q, failure=q.failure)
+        context.on("response", self._on_response)
+        context.on("requestfailed", self._on_failed)
+
+    def _add(self, request, response=None, failure=None):
+        try:
+            if request.resource_type in self.KINDS and self.HOSTS.search(request.url):
+                self.calls.append((request, response, failure))
+        except PWError:
+            pass
+
+    def stop(self):
+        for event, fn in (("response", self._on_response), ("requestfailed", self._on_failed)):
+            try:
+                self.context.remove_listener(event, fn)
+            except Exception:  # noqa: BLE001 - best effort
+                pass
+
+    def _clean(self, text):
+        return self.TOKEN_RE.sub("…", " ".join((text or "").split()))[:200]
+
+    def report(self):
+        if not self.calls:
+            return "    (no calls recorded)"
+        lines = []
+        for request, response, failure in self.calls[-25:]:
+            url = request.url.split("?")[0].split("#")[0]
+            head = f"    {request.method} {url}"
+            if failure is not None:
+                lines.append(f"{head} -> FAILED ({failure})")
+                continue
+            status = response.status
+            line = f"{head} -> {status}"
+            if status >= 400 or request.resource_type in ("xhr", "fetch"):
+                try:
+                    body = self._clean(response.text())
+                except Exception:  # noqa: BLE001 - body gone with the closed tab
+                    body = ""
+                if body and (status >= 400 or re.search(r"error|fail|invalid|expire|denied|limit|"
+                                                        r"unauthori|session|retry|try again", body, I)):
+                    line += f": {body}"
+            lines.append(line)
+        return "\n".join(lines)
+
+
+def _open_ais_once(context, page, log, assist=None):
     log("Opening AIS from the e-Filing menu")
     try:
         open_hamburger(page, log)
@@ -553,9 +640,54 @@ def open_ais_portal(context, page, log, assist=None):
     return _past_ais_intro(tab, log)
 
 
+def _ais_tab_closed(label):
+    return PortalStop("ais_access", f"The AIS tab closed itself{label} before the statement opened.")
+
+
+def _past_ais_access(tab, log):
+    """Wait for AIS to leave /portal/access on its own. Its dialog is never clicked: its "Ok"
+    closes the tab. Raises PortalStop("ais_access") as soon as the "network issue" message
+    shows (no point waiting it out), or after AIS_ACCESS_WAIT_MS with no handover."""
+    if not AIS_ACCESS_RE.search(tab.url):
+        return
+    started = time.monotonic()
+    while True:
+        try:
+            if tab.is_closed():
+                raise _ais_tab_closed(" on its access page")
+            if not AIS_ACCESS_RE.search(tab.url):
+                break
+            text = " ".join(_body_text(tab, 1000).split())
+            if AIS_ACCESS_FAIL_RE.search(text):
+                raise PortalStop("ais_access", f"AIS refused the handover after "
+                                 f"{time.monotonic() - started:.0f} s; the screen shows: {text[-300:]}")
+            if (time.monotonic() - started) * 1000 > AIS_ACCESS_WAIT_MS:
+                raise PortalStop("ais_access", f"AIS stayed on its access page for {AIS_ACCESS_WAIT_MS // 1000} s; "
+                                 f"the screen shows: {text[-300:] or '(nothing)'}")
+            tab.wait_for_timeout(250)
+        except PortalStop:
+            raise
+        except PWError:
+            raise _ais_tab_closed(" on its access page")
+    try:
+        _settle(tab, 15000, 1500)
+    except PWError:
+        raise _ais_tab_closed("")
+    log("  AIS access page passed: " + tab.url.split("?")[0])
+
+
 def _past_ais_intro(tab, log):
-    _settle(tab, 20000, 2000)
+    try:
+        if AIS_ACCESS_RE.search(tab.url):
+            tab.wait_for_load_state("domcontentloaded", timeout=15000)
+        else:
+            _settle(tab, 20000, 2000)
+    except PWTimeout:
+        pass
+    except PWError:
+        raise _ais_tab_closed("")
     log("AIS tab: " + tab.url.split("?")[0])
+    _past_ais_access(tab, log)
 
     # First-time users see instruction / consent pages before the landing page.
     for _ in range(3):
@@ -571,7 +703,12 @@ def _past_ais_intro(tab, log):
             cta.click(timeout=10000)
         except PWError:
             pass
-        _settle(tab, 15000, 1500)
+        if tab.is_closed():
+            raise _ais_tab_closed(f' after "{label}" was pressed')
+        try:
+            _settle(tab, 15000, 1500)
+        except PWError:
+            raise _ais_tab_closed(f' after "{label}" was pressed')
     return tab
 
 
@@ -879,6 +1016,36 @@ _TAG_FMT_OPTION_JS = "(fmt) => {" + _FMT_JS_COMMON + """
     return text(el).slice(0, 60) || el.tagName.toLowerCase();
 }"""
 
+# The format menu's chosen row may carry its own download control (an icon or button beside
+# the label) and clicking the label does nothing (run #117, FY 2024-25). Tag the control
+# nearest the chosen option: inside the option's row first, then one level further out.
+_TAG_FMT_ACTION_JS = "(fmt) => {" + _FMT_JS_COMMON + """
+    document.querySelectorAll('[data-fmt-act]').forEach((e) => e.removeAttribute('data-fmt-act'));
+    const opt = document.querySelector('[data-fmt-opt="1"]');
+    if (!opt) return null;
+    const CLICK = 'button, a, img, svg, i, mat-icon, [role="button"], [onclick], [class*="download" i], [class*="icon" i]';
+    const cls = (el) => (typeof el.className === 'string' ? el.className : (el.className && el.className.baseVal) || '');
+    const label = (el) => text(el) + ' ' + (el.getAttribute('title') || '') + ' ' + (el.getAttribute('aria-label') || '');
+    const good = (el) => el !== opt && !el.contains(opt) && shown(el)
+        && !re.test(text(el).toLowerCase())                       // not the format label itself
+        && !/taxpayer information summary|\\(tis\\)|share|upload|feedback|info|help|close|cancel/i.test(label(el) + ' ' + cls(el));
+    const isOtherFmt = (e) => e !== opt && !e.contains(opt) && !opt.contains(e) && /\\b(pdf|json|csv)\\b/i.test(text(e));
+    // The chosen row itself first, then up to two levels out -- but never a scope that also
+    // holds another format's row (that control would be for the other format).
+    for (let scope = opt, up = 0; scope && up < 3; scope = scope.parentElement, up++) {
+        if (up && [...scope.querySelectorAll('li, [role="menuitem"], [role="option"], label, div')].some(isOtherFmt)) break;
+        const c = [...scope.querySelectorAll(CLICK)].filter(good)
+            .filter((e) => !c_parent_of_other(e));
+        if (c.length) {
+            const pick = c.find((e) => /download|proceed|generate/i.test(label(e) + ' ' + cls(e))) || c[c.length - 1];
+            pick.setAttribute('data-fmt-act', '1');
+            return (pick.tagName.toLowerCase() + ' ' + label(pick).trim()).trim().slice(0, 60);
+        }
+    }
+    return null;
+    function c_parent_of_other(e) { return [...e.querySelectorAll('*')].some(isOtherFmt); }
+}"""
+
 _CARD_EFFECTS = {"download": "started the download", "page": "opened a new tab", "captcha": "asked for the CAPTCHA",
                  "dialog": "opened the download dialog", "options": "opened a menu of file formats"}
 
@@ -1024,6 +1191,25 @@ def _choose_fmt_option(tab, fmt, log):
     return True
 
 
+def _fmt_option_retry(tab, fmt, log):
+    """No file after choosing a format in the card's menu: press the download control beside
+    the chosen option, or (none found) choose the option again."""
+    try:
+        what = tab.evaluate(_TAG_FMT_ACTION_JS, fmt)
+    except PWError:
+        what = None
+    if what:
+        log(f"  no file yet; pressing the control beside the {fmt} option: <{what}>")
+        _click(tab.locator("[data-fmt-act='1']").first)
+        return
+    log(f"  no file yet and no control beside the {fmt} option; choosing it again")
+    _choose_fmt_option(tab, fmt, log)
+
+
+OPTIONS_RECLICK_AFTER_S = 8      # format-menu path: retry quickly...
+OPTIONS_GIVE_UP_S = 30           # ...and give up on the year instead of waiting 3 min (run #117)
+
+
 def download_ais(tab, fmt, log, fy=None, ask_captcha=None, captcha_tries=3, assist=None):
     """Open 'Download AIS/TIS', click the AIS <fmt> row's Download and return the Download.
 
@@ -1143,12 +1329,22 @@ def download_ais(tab, fmt, log, fy=None, ask_captcha=None, captcha_tries=3, assi
                 _click(button)
 
         # Never re-click a control the LLM chose; re-click the fixed button only.
+        wait = {}
+        if effect == "options":
+            # The format menu: when the choice starts nothing, a retry either works within
+            # seconds or not at all -- the slow 3-min wait is only for a file being built.
+            reclick = lambda: _fmt_option_retry(tab, fmt, log)
+            wait = {"reclick_after_s": OPTIONS_RECLICK_AFTER_S, "give_up_s": OPTIONS_GIVE_UP_S}
+        elif button is None:
+            reclick = None
         dl = await_download(tab, log, downloads, pages, ask_captcha=ask_captcha, captcha_tries=captcha_tries,
-                            timeout_s=AIS_DOWNLOAD_TIMEOUT_MS / 1000, reclick=reclick if button is not None else None,
-                            fmt=fmt)
+                            timeout_s=AIS_DOWNLOAD_TIMEOUT_MS / 1000, reclick=reclick, fmt=fmt, **wait)
         if dl is not None:
             return dl
         log(dump_controls(tab))
+        if wait:
+            raise PortalStop("ais_format_menu", f"The AIS {fmt} option in the card's format menu started no "
+                             f"download within {OPTIONS_GIVE_UP_S} s (the controls are in the run log).")
         raise PortalStop("download_missing", "The AIS download did not start within 3 minutes.")
     finally:
         tab.remove_listener("download", on_download)
@@ -1194,11 +1390,12 @@ def download_queued(tab):
 
 
 def await_download(tab, log, downloads, pages, *, ask_captcha=None, captcha_tries=3, timeout_s=180,
-                   reclick=None, fmt=None):
+                   reclick=None, fmt=None, reclick_after_s=25, give_up_s=None):
     """After a download click: wait for the file. A CAPTCHA goes to a person (ask_captcha) and
     is entered with ONE press of Proceed per answer; a plain OK confirmation is accepted;
-    with no CAPTCHA and no file after 25 s, reclick() is called once. Returns the Download
-    or None on timeout."""
+    with no CAPTCHA and no file after `reclick_after_s` (25 s), reclick() is called once.
+    give_up_s: return None that early when no CAPTCHA, file or portal message has shown (a
+    click that starts nothing). Returns the Download or None on timeout."""
     started = time.time()
     reclicked = reclick is None
     captcha_seen = told_window = False
@@ -1269,10 +1466,14 @@ def await_download(tab, log, downloads, pages, *, ask_captcha=None, captcha_trie
             continue
 
         _confirm_ok(tab, log)
-        if not reclicked and not captcha_seen and time.time() - started > 25:
+        waited = time.time() - started
+        if not reclicked and not captcha_seen and waited > reclick_after_s:
             reclicked = True
-            log("  no file after 25 s; the screen shows: " + _short(_body_text(tab, 2000)[-300:]))
+            log(f"  no file after {reclick_after_s} s; the screen shows: " + _short(_body_text(tab, 2000)[-300:]))
             reclick()
+        elif give_up_s and not captcha_seen and waited > give_up_s:
+            log(f"  still no file after {give_up_s} s; giving up on this download")
+            return None
     return None
 
 

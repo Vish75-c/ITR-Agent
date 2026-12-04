@@ -164,25 +164,40 @@ class RunExecutor:
 
     def _fetch_both(self, run, agent, do_ais, do_returns):
         """AIS then filed returns in one logged-in session. One half failing (short of a dead
-        session) does not stop the other; both results are recorded under this run."""
+        session) does not stop the other; both results are recorded under this run.
+
+        AIS refusing its handover (ais_access) is tried once more after the filed returns: the
+        time they take is the pause before the retry, so the run gets no longer for it."""
         sections = {}
         for name, fn in (("ais", do_ais), ("filed_returns", do_returns)):
-            try:
-                sections[name] = fn()
-            except AgentStopped as e:
-                if e.code in self.SESSION_FATAL:
-                    raise                        # the session is gone; the other half can't run
-                label = "AIS" if name == "ais" else "filed returns"
-                agent._record("done", "done", f"{label} could not be fetched ({e.code}: {e.message}); "
-                                              "the other fetch still ran.")
-                sections[name] = {"years": [], "files": 0, "new": 0, "unchanged": 0,
-                                  "failed": [f"{label}: {e.code}"], "error": e.code}
+            sections[name] = self._section(agent, name, fn)
+        if sections["ais"].get("error") == "ais_access":
+            agent._record("open_ais", "ok", "Trying AIS once more now that the filed returns are done")
+            sections["ais"] = self._section(agent, "ais", do_ais, retry=True)
         files = sum(s.get("files", 0) for s in sections.values())
         new = sum(s.get("new", 0) for s in sections.values())
         failed = [f for s in sections.values() for f in (s.get("failed") or [])]
         years = (sections["ais"].get("years") or []) + (sections["filed_returns"].get("years") or [])
         return {"years": years, "files": files, "new": new, "unchanged": files - new,
                 "failed": failed, "ais": sections["ais"], "filed_returns": sections["filed_returns"]}
+
+    def _section(self, agent, name, fn, retry=False):
+        """One half of a combined run; a non-fatal stop becomes that half's failure summary."""
+        try:
+            return fn()
+        except AgentStopped as e:
+            if e.code in self.SESSION_FATAL:
+                raise                        # the session is gone; the other half can't run
+            label = "AIS" if name == "ais" else "filed returns"
+            if retry:
+                then = "on the second try too."
+            elif name == "ais" and e.code == "ais_access":
+                then = "fetching the filed returns, then trying AIS again."
+            else:
+                then = "the other fetch still ran."
+            agent._record("done", "done", f"{label} could not be fetched ({e.code}: {e.message}); {then}")
+            return {"years": [], "files": 0, "new": 0, "unchanged": 0,
+                    "failed": [f"{label}: {e.code}"], "error": e.code, **({"retried": True} if retry else {})}
 
     # ------------------------------------------------------------ DB-thread work
 

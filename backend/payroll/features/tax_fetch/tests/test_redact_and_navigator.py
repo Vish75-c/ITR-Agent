@@ -49,6 +49,21 @@ def test_pii_guard_scrubs_anything_redaction_missed_before_the_llm():
                    + [o for e in els for o in e.options]), secret
 
 
+def test_pii_guard_also_blocks_the_password():
+    # The password is never on screen, but if it ever were, the guard must remove it too.
+    from payroll.features.tax_fetch.agent import TaxPortalAgent
+    agent = TaxPortalAgent.__new__(TaxPortalAgent)
+    agent._sensitive = ["BCDPM5678L", "Priya Menon"]
+    agent._password = "s3cret-Pass"
+    agent._pii_scrubs = 0
+    agent._record = lambda *a, **k: None
+    pt, els, hist, tabs = agent._guard_llm_payload(
+        "Log in", "Your password S3CRET-PASS was saved", [Element(1, "button", "Show s3cret-Pass")], [], [])
+    sent = " ".join([pt, *(e.text for e in els)]).lower()
+    assert "s3cret-pass" not in sent and "[secret]" in sent
+    assert agent._pii_scrubs == 1
+
+
 class FakeMessages:
     def __init__(self, response):
         self.response = response

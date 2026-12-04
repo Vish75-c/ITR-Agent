@@ -165,6 +165,15 @@ YEAR_ONLY_STOPS = {"download_missing", "file_check_failed", "captcha_rejected", 
                    "ais_requested", "timeout", "ais_pdf_too_large", "download_refused", "ais_queued"}
 
 
+# AIS PDF failures that switch the year to the JSON (AIS Utility file), with how they are reported.
+AIS_PDF_FALLBACK_CODES = {
+    "ais_pdf_too_large": "too large",
+    "download_refused": "refused by the portal",
+    "download_missing": "download did not start",
+    "file_check_failed": "file failed its check",
+    "timeout": "timed out",
+}
+
 RETURN_DOCS = (("form", "Download Form"), ("receipt", "Download Receipt"), ("json", "Download JSON"))
 
 
@@ -184,6 +193,7 @@ class TaxPortalAgent:
         self.steps = []
         self.llm_steps = 0
         self._pii_scrubs = 0          # times the PII guard had to re-redact before the LLM
+        self._ais_year_in_progress = None   # the AIS year being fetched (for the format-menu retry)
         self.llm_relocates = 0        # Tier 2 single-shot "which control is it?" calls
         self.llm_relocate_hits = 0    # ... that reached the goal with that one move
         self.portal_name = None
@@ -332,6 +342,9 @@ class TaxPortalAgent:
 
     def login(self, credentials):
         self._sensitive = [credentials.pan, *self._known_names]
+        # The password is never on screen as text, but the LLM guard checks for it anyway
+        # (exact match only: it is not a name, so its parts are not hunted for separately).
+        self._password = credentials.password or ""
         page = self.page
         with self._step("login", f"Log in at {self.config.portal_url}"):
             if self.config.is_efiling_portal():
@@ -616,6 +629,28 @@ class TaxPortalAgent:
         return self._ais_tab
 
     def _fetch_ais_real(self, fy=None):
+        """Live portal AIS for one year, with one retry when the portal shows its format menu
+        instead of the download dialog and the menu starts no download (run #117: the same
+        year got the normal dialog on the next run). The retry opens AIS again from the
+        e-Filing menu in a fresh tab; a second failure loses only this year (download_missing)."""
+        self._ais_year_in_progress = fy
+        try:
+            return self._fetch_ais_real_once(fy)
+        except AgentStopped as e:
+            if e.code != "ais_format_menu":
+                raise
+            year = self._ais_year_in_progress or fy
+            self._record("download", "ok", f"FY {year or '?'}: the portal's format menu started no download; "
+                                           "opening AIS again and trying this year once more")
+        self._reopen_ais_real()
+        try:
+            return self._fetch_ais_real_once(year)
+        except AgentStopped as e:
+            if e.code != "ais_format_menu":
+                raise
+            raise self._stop("download_missing", f"Tried twice: {e.message}") from e
+
+    def _fetch_ais_real_once(self, fy=None):
         """Live portal AIS: pick the year (when asked), Download AIS/TIS -> AIS JSON, store.
 
         The portal's AIS JSON is encrypted (it opens in the AIS Utility), so the check only
@@ -662,6 +697,7 @@ class TaxPortalAgent:
                         raise self._stop("fy_not_available", f"Could not switch the AIS page to FY {fy}.")
                 shown = real_portal.current_fy(tab) or fy
             fy = shown or fy
+            self._ais_year_in_progress = fy
             if not fy:
                 page_log("Details for fixing this:\n" + real_portal.fy_diagnostics(tab))
                 raise self._stop("fy_not_available", "Could not tell which financial year the AIS page shows "
@@ -702,22 +738,24 @@ class TaxPortalAgent:
         side). The first is the year's main file: it fails the year. A later one (the PDF after
         the JSON) failing on its own is noted on the main file and the run carries on.
 
-        If the primary is the PDF and the portal refuses it as "too large to generate", fall back
-        to the JSON (AIS Utility file) for this year when ais_json_if_pdf_too_large is set."""
+        If the primary is the PDF and it is not fetched (refused as too large or otherwise, no
+        download, a file that fails its check, a timeout), fall back to the JSON (AIS Utility
+        file) for this year when ais_json_if_pdf_too_large is set."""
         docs = self.config.ais_docs or ("pdf",)
         try:
             main = fetch_doc(docs[0], t0)
         except AgentStopped as e:
-            if not (docs[0] == "pdf" and e.code in ("ais_pdf_too_large", "download_refused")
+            if not (docs[0] == "pdf" and e.code in AIS_PDF_FALLBACK_CODES
                     and self.config.ais_json_if_pdf_too_large and "json" not in docs):
                 raise
+            why = AIS_PDF_FALLBACK_CODES[e.code]
             self._record("download", "ok",
-                         f"The AIS PDF for FY {fy} is too large for the portal to generate; "
+                         f"The AIS PDF for FY {fy} was not fetched ({why}); "
                          "fetching the JSON (AIS Utility file) instead.")
             if reset:
-                reset()                               # clear the stale 'too large' dialog/message
+                reset()                               # clear the stale dialog/message
             main = fetch_doc("json", time.monotonic())
-            main.notes.append(f"FY {fy}: AIS PDF too large; fetched the JSON (AIS Utility file) instead")
+            main.notes.append(f"FY {fy}: AIS PDF {why}; fetched the JSON (AIS Utility file) instead")
             docs = ("json",)                          # no PDF companion to add after a JSON fallback
         for doc in docs[1:]:
             try:
@@ -1109,18 +1147,23 @@ class TaxPortalAgent:
         def blob(pt, els, hist, tbs):
             return " ".join([goal, pt, *(e.text for e in els), *(o for e in els for o in e.options),
                              *map(str, hist), *tbs])
-        if not scan_for_pii(blob(page_text, elements, history, tabs), self._sensitive):
+        secret = getattr(self, "_password", "")
+        secret = secret if len(secret) >= 4 else ""
+        def leaks(b):
+            return scan_for_pii(b, self._sensitive) or (secret and secret.lower() in b.lower())
+        if not leaks(blob(page_text, elements, history, tabs)):
             return page_text, elements, history, tabs
         self._pii_scrubs += 1
         self._record("llm", "ok", "PII guard: re-redacting personal data the fixed redaction missed "
                                   "before sending anything to the LLM.")
-        scrub = lambda s: redact(str(s), self._sensitive)
+        hide = (lambda s: re.sub(re.escape(secret), "[SECRET]", s, flags=re.I)) if secret else (lambda s: s)
+        scrub = lambda s: redact(hide(str(s)), self._sensitive)
         page_text = scrub(page_text)
         elements = [Element(e.ref, e.role, scrub(e.text), e.opens_menu, e.menu_open,
                             tuple(scrub(o) for o in e.options)) for e in elements]
         history = [scrub(h) for h in history]
         tabs = [scrub(t) for t in tabs]
-        if scan_for_pii(blob(page_text, elements, history, tabs), self._sensitive):
+        if leaks(blob(page_text, elements, history, tabs)):
             raise self._stop("pii_guard", "Personal data could not be fully redacted for the LLM; "
                                           "stopping rather than risk sending it.")
         return page_text, elements, history, tabs

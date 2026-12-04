@@ -64,7 +64,7 @@ function dashboard() {
   itr.onclick = (e) => { e.preventDefault(); location.hash = '#/dashboard/fileIncomeTaxReturn'; };
   document.getElementById('vfr').onclick = (e) => { e.preventDefault(); filedReturns(); };
   document.getElementById('%(ais_id)s').onclick = (e) => {
-    e.preventDefault(); window.open('https://ais.insight.gov.in/complianceportal/ais/home');
+    e.preventDefault(); window.open('%(ais_url)s');
   };
 }
 const CARDS = [
@@ -217,17 +217,38 @@ EFILING_HTML = EFILING_HTML.replace("PDF_B64_VALUE", repr(_blank_pdf_b64()))
 AIS_HTML = AIS_HTML.replace("AIS_PDF_B64", repr(_blank_pdf_b64()))
 
 
+ACCESS_STUCK_HTML = """<!doctype html><html><body><script>
+// Like the live portal: the handover call fails, then the message shows (Ok closes the tab).
+fetch('https://ais.insight.gov.in/portal/api/handover').then((r) => r.text()).finally(() => setTimeout(() => {
+  document.body.innerHTML = '<div role="dialog"><p>It seems there is a network issue currently. Please '
+    + 'navigate to AIS again, or try again after some time.</p><button onclick="window.close()">Ok</button></div>';
+}, 300));
+</script></body></html>"""
+ACCESS_SILENT_HTML = """<!doctype html><html><body><p>Please wait...</p></body></html>"""
+ACCESS_OK_HTML = """<!doctype html><html><body><p>Please wait...</p><script>
+setTimeout(() => { location.href = 'https://ais.insight.gov.in/complianceportal/ais/home'; }, 300);
+</script></body></html>"""
+
+
 def _route(agent, wrong_password=False, efile="e-File", ais_id="AIS", opener="Download AIS/TIS (F.Y. 2026-27)", years=None,
            tabs=False, tab_label="AIS 💡", card_html=None, extra_html="", cards_delay_ms=0,
-           pane_delay_ms=300, top_ais_resets=False, continue_label="Continue"):
+           pane_delay_ms=300, top_ais_resets=False, continue_label="Continue", later_ais_normal=False,
+           ais_access_stuck=None, access_silent=False):
     """ais_id / opener: rename the AIS menu link or the dialog button, as a portal redesign would.
     years: give the AIS page a financial-year <select> (the first is the one shown).
     tabs: put the download and the years on the "AIS 💡" tab, not on Instructions.
     card_html: the live statement view instead -- TIS and AIS cards with icon controls, no
     "Download AIS/TIS" button (the element with id="open" opens the download dialog).
-    extra_html: added to the AIS page as is (e.g. a <script> that changes how it behaves)."""
+    extra_html: added to the AIS page as is (e.g. a <script> that changes how it behaves).
+    later_ais_normal: only the FIRST load of the AIS site gets card_html/extra_html; later
+    loads (AIS opened again) get the plain page with its "Download AIS/TIS" button.
+    ais_access_stuck: AIS opens on /portal/access; the first N loads of it stay there with a
+    dialog whose "Ok" closes the tab (live portal, run #121), later loads hand over to the
+    statement page. 0 hands over at once. access_silent: the stuck loads show no message."""
     efiling = EFILING_HTML % {"wrong": "true" if wrong_password else "false", "ais_id": ais_id, "efile": efile,
-                              "cards_delay": int(cards_delay_ms), "continue_label": continue_label}
+                              "cards_delay": int(cards_delay_ms), "continue_label": continue_label,
+                              "ais_url": "https://ais.insight.gov.in/portal/access" if ais_access_stuck is not None
+                              else "https://ais.insight.gov.in/complianceportal/ais/home"}
     select = ('<label>Financial Year <select id="fy">'
               + "".join(f"<option>{y}</option>" for y in years) + "</select></label>") if years else ""
     head = (card_html if card_html is not None else f'<button id="open">{opener}</button>\n{select}') + extra_html
@@ -235,11 +256,24 @@ def _route(agent, wrong_password=False, efile="e-File", ais_id="AIS", opener="Do
         head = (TABS_HTML.replace("PANE_DELAY", str(int(pane_delay_ms))).replace("PANE", head)
                 .replace("TAB_LABEL", tab_label).replace("TOP_RESETS", "true" if top_ais_resets else "false"))
     ais = AIS_HTML.replace('<button id="open">OPENER_LABEL</button>\nYEAR_SELECT', head)
+    plain_ais = AIS_HTML.replace('<button id="open">OPENER_LABEL</button>\nYEAR_SELECT',
+                                 f'<button id="open">{opener}</button>\n{select}')
+    ais_loads, access_loads = [], []
 
     def handle(route):
         url = route.request.url
+        if "ais.insight.gov.in/portal/access" in url:
+            access_loads.append(url)
+            stuck = len(access_loads) <= ais_access_stuck
+            body = (ACCESS_SILENT_HTML if access_silent else ACCESS_STUCK_HTML) if stuck else ACCESS_OK_HTML
+            return route.fulfill(status=200, content_type="text/html", body=body)
+        if "ais.insight.gov.in/portal/api/handover" in url:
+            return route.fulfill(status=503, content_type="application/json",
+                                 body='{"error":"Service Unavailable","token":"eyJhbGciOiJIUzI1NiJ9abcdefghijklmnop"}')
         if "ais.insight.gov.in" in url:
-            return route.fulfill(status=200, content_type="text/html", body=ais)
+            ais_loads.append(url)
+            body = plain_ais if later_ais_normal and len(ais_loads) > 1 else ais
+            return route.fulfill(status=200, content_type="text/html", body=body)
         if "eportal.incometax.gov.in" in url:
             return route.fulfill(status=200, content_type="text/html", body=efiling)
         return route.abort()      # nothing else may be fetched
@@ -580,6 +614,39 @@ def test_tier2_never_clicks_a_blocked_control(tmp_path):
     assert any("blocked action 'Log out'" in s["detail"] for s in agent.steps)
 
 
+def test_reordered_flow_escalates_tier2_then_tier3_and_leaks_no_pii(tmp_path):
+    # Phase 6: the portal inserts a new "View my statement" step before the (also renamed) download
+    # button. The fixed route finds neither. Tier 2 can't point at a control that isn't on screen
+    # yet, so Tier 3 clicks through the new step; then Tier 2 finds the renamed button. Nothing
+    # sent to the LLM in either tier carries the PAN, the taxpayer's name or the password.
+    gate = ('<button id="gate" onclick="document.getElementById(\'open\').style.display=\'\';'
+            'this.remove()">View my statement</button>'
+            '<button id="open" style="display:none">Get AIS files (F.Y. 2026-27)</button>')
+    nav = ScriptedLocator(locate_pick="Get AIS files (F.Y. 2026-27)",
+                          pick=["View my statement", "Get AIS files (F.Y. 2026-27)"])
+    person = Person("2CJFN")
+    agent = _agent(tmp_path, person, nav)
+    try:
+        _route(agent, card_html="", extra_html=gate)
+        agent.login(Credentials(PAN, "s3cret-Pass"))
+        saved = agent.fetch_ais()
+    finally:
+        agent.close()
+    assert saved.period == "FY2026-27"
+    # Fallback 1 (show the statement): Tier 2 unsure -> Tier 3 clicks the new step.
+    # Fallback 2 (open the download dialog): Tier 2 points straight at the renamed button.
+    assert agent.llm_relocates == 2 and agent.llm_relocate_hits == 1
+    assert len(nav.calls) == 1 and agent.llm_steps == 3
+    steps = [s["detail"] for s in agent.steps if s["step"] == "llm"]
+    assert any("clicked 'View my statement'" in d for d in steps)
+    assert any("found the moved control in one step" in d for d in steps)
+    assert [k for k, _ in person.asked] == ["captcha"]                    # CAPTCHA still human-only
+    seen = _locator_saw(nav) + _claude_saw(nav)
+    assert PAN not in seen and "AARAV" not in seen.upper() and "SHARMA" not in seen.upper()
+    assert "s3cret-Pass" not in seen
+    assert agent._pii_scrubs == 0           # the normal redaction was enough; the guard had nothing to fix
+
+
 def test_claude_finds_a_renamed_download_button_and_captcha_stays_human(tmp_path):
     claude = ScriptedClaude(pick="Get AIS files (F.Y. 2026-27)")
     person = Person("2CJFN")
@@ -734,6 +801,78 @@ def test_ais_pdf_that_fails_its_check_keeps_the_json(tmp_path):
     assert result.years == ["2026-27"]
     assert [f.kind for f in result.files] == ["ais"]                   # the JSON is kept
     assert result.failed == ["FY 2026-27 PDF: file_check_failed"]
+
+
+def _format_menu_view(icon_works=True):
+    """The live statement view as seen in run #117 (FY 2024-25): the AIS card's download icon
+    opens a small menu of formats; clicking a format's label does nothing, the download icon
+    beside it starts the file. icon_works=False: nothing in the menu starts a download."""
+    icon = 'style="display:inline-block;width:30px;height:30px;cursor:pointer"'
+    pdf = "opened = true; document.getElementById('dp').click()" if icon_works else ""
+    pic = 'src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==" width="20" height="20"'
+    return f"""<button class="dropdownMenuButton">F.Y. 2026-27</button>
+<span id="open" style="display:none"></span>
+<div class="cards">
+  <div class="card"><div>Taxpayer Information Summary (TIS)</div>
+    <div class="bar"><button {icon} onclick="window.clicked='tis'"><svg width="20" height="20"></svg></button></div></div>
+  <div class="card"><div role="button">Annual Information Statement (AIS)</div>
+    <div class="bar"><span {icon} onclick="document.getElementById('fmtmenu').style.display='block'"><svg width="20" height="20"></svg></span></div>
+    <ul id="fmtmenu" style="display:none">
+      <li><span>Annual Information Statement (AIS) - PDF</span> <img class="dl-icon" title="Download" {pic} onclick="{pdf}"></li>
+      <li><span>Annual Information Statement (AIS) - JSON</span> <img class="dl-icon" title="Download" {pic}></li>
+    </ul></div>
+</div>"""
+
+
+def test_format_menu_presses_the_download_icon_beside_the_chosen_format(tmp_path):
+    agent = _agent(tmp_path, ais_docs=("pdf",))
+    try:
+        _route(agent, card_html=_format_menu_view())
+        agent.login(Credentials(PAN, "s3cret-Pass"))
+        t0 = time.time()
+        saved = agent.fetch_ais()
+        took = time.time() - t0
+    finally:
+        agent.close()
+    details = [s["detail"] for s in agent.steps]
+    assert any("opened a menu of file formats" in d for d in details)
+    assert any("pressing the control beside the PDF option" in d for d in details)
+    assert saved.period == "FY2026-27" and str(saved.path).endswith(".pdf")
+    assert took < 60, took                       # was a 3-minute wait in run #117
+
+
+def test_format_menu_that_starts_nothing_retries_in_a_fresh_ais_tab(tmp_path):
+    # Run #117 -> #118: the same year showed a dead format menu once and the normal dialog the
+    # next time. The agent opens AIS again and gets the file on the second try.
+    agent = _agent(tmp_path, ais_docs=("pdf",))
+    try:
+        _route(agent, card_html=_format_menu_view(icon_works=False), later_ais_normal=True)
+        agent.login(Credentials(PAN, "s3cret-Pass"))
+        t0 = time.time()
+        saved = agent.fetch_ais()
+        took = time.time() - t0
+    finally:
+        agent.close()
+    details = [s["detail"] for s in agent.steps]
+    assert any("opening AIS again and trying this year once more" in d for d in details)
+    assert saved.period == "FY2026-27" and str(saved.path).endswith(".pdf")
+    assert took < 90, took                       # one fast give-up + a normal fetch, not 3 minutes
+
+
+def test_format_menu_that_never_works_loses_only_that_year(tmp_path):
+    agent = _agent(tmp_path, ais_docs=("pdf",))
+    try:
+        _route(agent, card_html=_format_menu_view(icon_works=False))     # every AIS load is broken
+        agent.login(Credentials(PAN, "s3cret-Pass"))
+        t0 = time.time()
+        with pytest.raises(AgentStopped) as e:
+            agent.fetch_ais()
+        took = time.time() - t0
+    finally:
+        agent.close()
+    assert e.value.code == "download_missing"    # a year-only stop: fetch_ais_all goes on to the next year
+    assert "Tried twice" in e.value.message and "format menu" in e.value.message
+    assert took < 120, took                      # two fast give-ups, not two 3-minute waits
 
 
 def test_statement_view_older_year_card_without_form_number(tmp_path):
@@ -1029,3 +1168,134 @@ def test_fy_key():
     assert fy_key("Download AIS/TIS (F.Y. 2026-27)") == "2026-27"
     assert fy_key("2025-2026") == "2025-26"
     assert fy_key("no year here") is None
+
+
+def test_ais_access_fails_fast_never_clicks_ok_and_logs_the_handover_calls(tmp_path):
+    # Live portal (runs #113-#128): AIS stays on /portal/access and says "network issue", with
+    # an "Ok" that closes the tab. The agent must not press it and must not wait it out: it
+    # stops AIS at once, records the handover's network calls, and a later try works.
+    agent = _agent(tmp_path, Person("2CJFN"))
+    try:
+        _route(agent, ais_access_stuck=1)
+        agent.login(Credentials(PAN, "s3cret-Pass"))
+        t0 = time.monotonic()
+        with pytest.raises(AgentStopped) as stop:
+            agent.fetch_ais()
+        took = time.monotonic() - t0
+        assert stop.value.code == "ais_access"
+        assert not [p for p in agent._context.pages if "ais.insight" in p.url]   # stuck tab closed
+        saved = agent.fetch_ais()                     # the later try (the worker's retry)
+    finally:
+        agent.close()
+    details = " ".join(s["detail"] for s in agent.steps)
+    assert took < 12, took                            # was 20 s + 30 s + 20 s
+    assert 'clicking "Ok"' not in details
+    assert "AIS refused the handover" in details and "network issue" in details
+    assert "/portal/api/handover -> 503" in details and "Service Unavailable" in details
+    assert "eyJhbGciOiJIUzI1NiJ9" not in details      # token-like strings are masked
+    assert saved.period == "FY2026-27"
+
+
+def test_ais_access_page_with_no_message_gives_up_after_the_wait(tmp_path, monkeypatch):
+    from payroll.features.tax_fetch import real_portal
+    monkeypatch.setattr(real_portal, "AIS_ACCESS_WAIT_MS", 1500)
+    agent = _agent(tmp_path, Person("2CJFN"))
+    try:
+        _route(agent, ais_access_stuck=1, access_silent=True)
+        agent.login(Credentials(PAN, "s3cret-Pass"))
+        with pytest.raises(AgentStopped) as stop:
+            agent.fetch_ais()
+    finally:
+        agent.close()
+    assert stop.value.code == "ais_access" and "stayed on its access page" in stop.value.message
+
+
+class _StubAgent:
+    def __init__(self):
+        self.records = []
+
+    def _record(self, step, status, detail):
+        self.records.append(detail)
+
+
+def test_combined_run_retries_ais_after_the_filed_returns():
+    from payroll.features.tax_fetch.worker import RunExecutor
+    order, ais_tries = [], []
+
+    def do_ais():
+        ais_tries.append(1)
+        order.append("ais")
+        if len(ais_tries) == 1:
+            raise AgentStopped("ais_access", "AIS refused the handover")
+        return {"years": ["2026-27"], "files": 1, "new": 1, "unchanged": 0, "failed": []}
+
+    def do_returns():
+        order.append("returns")
+        return {"years": ["2026-27"], "files": 3, "new": 3, "unchanged": 0}
+
+    ex, agent = RunExecutor(navigator_factory=lambda: None), _StubAgent()
+    try:
+        summary = ex._fetch_both(None, agent, do_ais, do_returns)
+    finally:
+        ex.shutdown()
+    assert order == ["ais", "returns", "ais"]
+    assert summary["failed"] == [] and summary["files"] == 4 and summary["ais"]["years"] == ["2026-27"]
+    assert any("trying AIS again" in r for r in agent.records)
+
+
+def test_combined_run_retries_ais_only_once_and_not_for_other_errors():
+    from payroll.features.tax_fetch.worker import RunExecutor
+    calls = []
+
+    def failing(code):
+        def do_ais():
+            calls.append(code)
+            raise AgentStopped(code, "no")
+        return do_ais
+
+    returns = lambda: {"years": [], "files": 0, "new": 0, "unchanged": 0}
+    ex = RunExecutor(navigator_factory=lambda: None)
+    try:
+        s1 = ex._fetch_both(None, _StubAgent(), failing("ais_access"), returns)
+        s2 = ex._fetch_both(None, _StubAgent(), failing("download_missing"), returns)
+    finally:
+        ex.shutdown()
+    assert calls == ["ais_access", "ais_access", "download_missing"]
+    assert s1["failed"] == ["AIS: ais_access"] and s1["ais"]["retried"] is True
+    assert s2["failed"] == ["AIS: download_missing"]
+
+
+class _Saved:
+    def __init__(self, doc):
+        self.doc, self.notes, self.companions = doc, [], []
+
+
+@pytest.mark.parametrize("code, why", [("download_missing", "download did not start"),
+                                       ("file_check_failed", "file failed its check"),
+                                       ("timeout", "timed out"),
+                                       ("ais_pdf_too_large", "too large")])
+def test_ais_pdf_not_fetched_falls_back_to_the_json(tmp_path, code, why):
+    agent = TaxPortalAgent(AgentConfig(portal_url=LOGIN_URL, media_dir=tmp_path, ais_docs=("pdf",)))
+    tried = []
+
+    def fetch_doc(doc, started):
+        tried.append(doc)
+        if doc == "pdf":
+            raise AgentStopped(code, "no PDF")
+        return _Saved(doc)
+
+    main = agent._fetch_ais_docs(fetch_doc, "2026-27", time.monotonic())
+    assert tried == ["pdf", "json"] and main.doc == "json"
+    assert main.notes == [f"FY 2026-27: AIS PDF {why}; fetched the JSON (AIS Utility file) instead"]
+    assert any(f"({why}); fetching the JSON" in s["detail"] for s in agent.steps)
+
+
+def test_ais_pdf_fallback_skips_stops_the_json_cannot_fix(tmp_path):
+    # A CAPTCHA rejection or a queued AIS is not a PDF problem: the JSON would fail the same way.
+    agent = TaxPortalAgent(AgentConfig(portal_url=LOGIN_URL, media_dir=tmp_path, ais_docs=("pdf",)))
+    for code in ("captcha_rejected", "ais_queued"):
+        def fetch_doc(doc, started, code=code):
+            raise AgentStopped(code, "no")
+        with pytest.raises(AgentStopped) as stop:
+            agent._fetch_ais_docs(fetch_doc, "2026-27", time.monotonic())
+        assert stop.value.code == code

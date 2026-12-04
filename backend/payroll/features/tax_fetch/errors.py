@@ -5,7 +5,7 @@ class AgentStopped(Exception):
     rate_limited, session_expired, unexpected_screen, llm_unsure, llm_error,
     too_many_llm_steps, screen_changed, element_missing, browser_error, timeout,
     fy_not_available, captcha_rejected, captcha_needed, download_missing, file_check_failed,
-    portal_unreachable.
+    portal_unreachable, ais_access.
     """
 
     def __init__(self, code, message, screenshot=None):
