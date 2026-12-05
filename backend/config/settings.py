@@ -27,6 +27,7 @@ INSTALLED_APPS = [
     "rest_framework",
     "payroll.features.tax_fetch.apps.TaxFetchConfig",
     "payroll.features.api_access.apps.ApiAccessConfig",
+    "payroll.features.fetch_jobs.apps.FetchJobsConfig",
 ]
 
 MIDDLEWARE = [
@@ -94,6 +95,13 @@ CACHES = {"default": {"BACKEND": "django.core.cache.backends.redis.RedisCache",
 PUBLIC_API = {
     # Webhook URLs must be https; plain http only for local development.
     "ALLOW_HTTP_WEBHOOKS": os.environ.get("PUBLIC_API_ALLOW_HTTP_WEBHOOKS", "1" if DEBUG else "0") == "1",
+    # The portal every client job logs in to (clients never choose it).
+    "PORTAL_URL": os.environ.get("PUBLIC_API_PORTAL_URL", "https://www.incometax.gov.in/iec/foportal"),
+    # Prefix for links in responses and webhooks, e.g. https://api.example.com ("" = relative).
+    "BASE_URL": os.environ.get("PUBLIC_API_BASE_URL", ""),
+    # Job files are deleted this long after the job finishes (decided: 3 hours).
+    "FILE_RETENTION_SECONDS": int(os.environ.get("PUBLIC_API_FILE_RETENTION_SECONDS", str(3 * 3600))),
+    "PURGE_INTERVAL_SECONDS": int(os.environ.get("PUBLIC_API_PURGE_INTERVAL_SECONDS", "60")),
 }
 
 # ---- tax-fetch feature
@@ -124,5 +132,6 @@ LOGGING = {
     "disable_existing_loggers": False,
     "handlers": {"console": {"class": "logging.StreamHandler"}},
     "loggers": {"tax_fetch": {"handlers": ["console"], "level": "INFO"},
-                "api_access": {"handlers": ["console"], "level": "INFO"}},
+                "api_access": {"handlers": ["console"], "level": "INFO"},
+                "fetch_jobs": {"handlers": ["console"], "level": "INFO"}},
 }
