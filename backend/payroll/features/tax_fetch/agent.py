@@ -172,6 +172,9 @@ AIS_PDF_FALLBACK_CODES = {
     "download_missing": "download did not start",
     "file_check_failed": "file failed its check",
     "timeout": "timed out",
+    # The format menu's PDF choice started nothing within OPTIONS_GIVE_UP_S (run #133 waited
+    # 3 min twice): go to the JSON now instead of reopening AIS and trying the PDF again.
+    "ais_format_menu": "did not start from the format menu",
 }
 
 RETURN_DOCS = (("form", "Download Form"), ("receipt", "Download Receipt"), ("json", "Download JSON"))
@@ -194,6 +197,7 @@ class TaxPortalAgent:
         self.llm_steps = 0
         self._pii_scrubs = 0          # times the PII guard had to re-redact before the LLM
         self._ais_year_in_progress = None   # the AIS year being fetched (for the format-menu retry)
+        self.ais_queued = {}   # FY -> Reference ID: AIS files the portal queued (see collect_queued_ais)
         self.llm_relocates = 0        # Tier 2 single-shot "which control is it?" calls
         self.llm_relocate_hits = 0    # ... that reached the goal with that one move
         self.portal_name = None
@@ -463,6 +467,17 @@ class TaxPortalAgent:
         return (self.config.effective_captcha_mode() in MACHINE_CAPTCHA_MODES
                 and self._get_captcha_reader() is not None)
 
+    def _human_fallback(self):
+        """True if a CAPTCHA may go to a person: only in human mode. In ddddocr / auto mode the
+        download is given up when the reader cannot get the CAPTCHA through ('Needs you' is
+        never used for CAPTCHAs there)."""
+        return (self.ask_human is not None
+                and self.config.effective_captcha_mode() not in MACHINE_CAPTCHA_MODES)
+
+    def _give_up_captcha(self, why):
+        """No person fallback: lose only this download (captcha_rejected is a year-only stop)."""
+        return self._stop("captcha_rejected", f"{why}; this download is given up.")
+
     def _machine_captcha_tries(self):
         """Answers the machine reader may submit for one CAPTCHA before a person takes over."""
         if not self._auto_captcha():
@@ -471,12 +486,15 @@ class TaxPortalAgent:
 
     def _captcha_tries(self):
         """Total CAPTCHA answers allowed for one download: the reader's, then a person's."""
-        return self._machine_captcha_tries() + (self.config.max_human_captcha_tries if self.ask_human else 0)
+        tries = self._machine_captcha_tries() + (self.config.max_human_captcha_tries if self._human_fallback() else 0)
+        return max(1, tries)          # 1: let _ask_captcha say why nobody can answer
 
     def _captcha_callback(self):
         """ask_captcha for real_portal downloads (None when nobody can answer), starting a fresh
         count of answers for this download."""
         self._captcha_answers = 0
+        if self.config.effective_captcha_mode() in MACHINE_CAPTCHA_MODES and not self._human_fallback():
+            return self._ask_captcha              # gives up itself when the reader cannot help
         return self._ask_captcha if (self.ask_human or self._auto_captcha()) else None
 
     def _ask_captcha(self, image):
@@ -489,20 +507,26 @@ class TaxPortalAgent:
             try:
                 answer = reader.read(image)
             except CaptchaUnavailable as e:
-                self._record("captcha", "ok", f"{name} could not read the CAPTCHA ({e}); "
-                             + ("asking a person" if self.ask_human else "no person available"))
+                if not self._human_fallback():
+                    raise self._give_up_captcha(f"{name} could not read the CAPTCHA ({e})")
+                self._record("captcha", "ok", f"{name} could not read the CAPTCHA ({e}); asking a person")
             else:
                 if answer:
                     self._record("captcha", "ok", f"The portal asked for a CAPTCHA; {name} read it"
                                  + (f" (try {self._captcha_answers})" if self._captcha_answers > 1 else ""))
                     return answer
-                self._record("captcha", "ok", f"{name} could not make out the CAPTCHA; "
-                             + ("asking a person" if self.ask_human else "no person available"))
+                if not self._human_fallback():
+                    raise self._give_up_captcha(f"{name} could not make out the CAPTCHA")
+                self._record("captcha", "ok", f"{name} could not make out the CAPTCHA; asking a person")
         elif self._auto_captcha() and self._captcha_answers == self._machine_captcha_tries() + 1:
-            self._record("captcha", "ok", f"{self._reader_name()} did not get the CAPTCHA through; "
-                         + ("asking a person" if self.ask_human else "no person available"))
-        if not self.ask_human:
-            return None
+            self._record("captcha", "ok", f"{self._reader_name()} did not get the CAPTCHA through; asking a person")
+        if not self._human_fallback():
+            if self.config.effective_captcha_mode() in MACHINE_CAPTCHA_MODES and not self._auto_captcha():
+                raise self._give_up_captcha("No CAPTCHA reader is installed (run ./start.sh to set up ddddocr)")
+            if self.ask_human is None:
+                return None
+            raise self._give_up_captcha(f"{self._reader_name()} did not get the CAPTCHA through in "
+                                        f"{self._machine_captcha_tries()} tries")
         self._record("captcha", "ok", "The portal asked for a CAPTCHA")
         return self.ask_human("captcha", "Type the characters in the CAPTCHA image", image)
 
@@ -711,13 +735,7 @@ class TaxPortalAgent:
                     assist=self._llm_assist)
             with self._step("check", "Check the AIS file" if doc == "json" else f"Check the AIS {fmt}"):
                 if doc == "json":
-                    saved, data = self._check_and_store(
-                        download, kind="ais", period=f"FY{fy}",
-                        check=lambda f: check_ais_download(f, pan, fy),
-                        final_path=storage.ais_path(self.config.media_dir, pan, fy),
-                        family_glob="AIS_*.json", t0=started)
-                    saved.details = {"assessment_year": data.get("assessment_year"), "totals": data.get("totals"),
-                                     "encrypted": bool(data.get("encrypted"))}
+                    saved = self._store_ais_json(download, fy, started)
                 else:
                     saved, data = self._check_and_store(
                         download, kind="ais_pdf", period=f"FY{fy}",
@@ -730,6 +748,54 @@ class TaxPortalAgent:
         saved = self._fetch_ais_docs(fetch_doc, fy, t0, reset=lambda: real_portal.close_dialog(tab))
         real_portal.close_dialog(tab)
         return saved
+
+    def _store_ais_json(self, download, fy, started):
+        """Check and store a live-portal AIS JSON (AIS Utility file) for FY `fy`."""
+        pan = self._sensitive[0]
+        saved, data = self._check_and_store(
+            download, kind="ais", period=f"FY{fy}",
+            check=lambda f: check_ais_download(f, pan, fy),
+            final_path=storage.ais_path(self.config.media_dir, pan, fy),
+            family_glob="AIS_*.json", t0=started)
+        saved.details = {"assessment_year": data.get("assessment_year"), "totals": data.get("totals"),
+                         "encrypted": bool(data.get("encrypted"))}
+        return saved
+
+    def collect_queued_ais(self, on_saved=None):
+        """Download the AIS files the portal queued in this run (ais_queued: too large to download
+        at once) from Activity History on the AIS site. Called after the filed returns, so the
+        portal has had a minute or so to prepare them. A year still not ready stays ais_queued.
+
+        Returns an AisResult: the years fetched now, and failed = those still queued."""
+        result = AisResult(files=[], years=[], failed=[])
+        if not self.ais_queued or self._is_mock():
+            return result
+        tab = self._open_ais_real()
+        with self._step("activity_history", "Fetch the queued AIS files from Activity History"):
+            self._portal_call("activity_history", real_portal.open_activity_history, tab, assist=self._llm_assist)
+        for fy, ref in list(self.ais_queued.items()):
+            started = time.monotonic()
+            try:
+                with self._step("download", f"Download the queued AIS (JSON) for FY {fy} from Activity History"):
+                    download = self._portal_call(
+                        "download", real_portal.download_from_activity_history, tab, ref=ref, fy=fy,
+                        ask_captcha=self._captcha_callback(), captcha_tries=self._captcha_tries())
+                with self._step("check", "Check the AIS file"):
+                    saved = self._store_ais_json(download, fy, started)
+            except AgentStopped as e:
+                if e.code not in YEAR_ONLY_STOPS:
+                    raise
+                result.failed.append(f"FY {fy}: {e.code}")
+                continue
+            del self.ais_queued[fy]
+            saved.notes.append(f"FY {fy}: AIS JSON was queued by the portal; fetched from Activity History")
+            result.years.append(fy)
+            result.files.append(saved)
+            if on_saved:
+                on_saved(saved)
+        self._record("done", "done", f"Activity History: {len(result.years)} queued AIS file(s) fetched"
+                     + (f"; still being prepared: {', '.join(result.failed)}" if result.failed else ""))
+        return result
 
     def _fetch_ais_docs(self, fetch_doc, fy, t0, reset=None):
         """Each AIS file of config.ais_docs for one year (the download dialog offers them side by
@@ -790,7 +856,11 @@ class TaxPortalAgent:
                 if e.code not in YEAR_ONLY_STOPS:
                     raise
                 last_stop = e
-                result.failed.append(f"FY {y or '?'}: {e.code}")
+                year = y or self._ais_year_in_progress
+                if e.code == "ais_queued" and year:      # picked up later from Activity History
+                    ref = re.search(r"Reference ID (\d+)", e.message or "")
+                    self.ais_queued[year] = ref.group(1) if ref else None
+                result.failed.append(f"FY {year or '?'}: {e.code}")
                 continue
             result.years.append(saved.period[2:])
             result.failed.extend(saved.notes)
@@ -1045,13 +1115,17 @@ class TaxPortalAgent:
         mode = self.config.effective_captcha_mode()
         machine = mode in MACHINE_CAPTCHA_MODES
         reader = self._get_captcha_reader() if machine else None
+        fallback = self._human_fallback()
         if machine and reader is None:                 # asked for, but the tool is not installed
             tool = "ddddocr (run ./start.sh to set it up)" if mode == "ddddocr" else "Claude Code CLI"
+            if not fallback:
+                raise self._give_up_captcha(f"No {tool} for reading the CAPTCHA")
             self._record("captcha", "ok", f"No {tool} for reading the CAPTCHA; asking a person")
             mode, machine = "human", False
         name = self._reader_name() if machine else ""
         machine_tries = self._machine_captcha_tries() if machine else 0
-        human_tries = self.config.max_human_captcha_tries if (mode == "human" or self.ask_human) else 0
+        human_tries = (self.config.max_human_captcha_tries
+                       if (mode == "human" or (self.ask_human and (not machine or fallback))) else 0)
         tries = machine_tries + human_tries if mode != "test" else 1
         label = {"test": " (test mode)", "human": " (asking a person)"}.get(mode, f" (reading it with {name})")
         with self._step("captcha", "Solve the CAPTCHA" + label):
@@ -1065,9 +1139,8 @@ class TaxPortalAgent:
                     try:
                         answer = reader.read(image)
                     except CaptchaUnavailable as e:
-                        if not self.ask_human:
-                            raise self._stop("captcha_needed",
-                                             f"Could not read the CAPTCHA with {name} ({e}) and no person is available.")
+                        if not fallback:
+                            raise self._give_up_captcha(f"Could not read the CAPTCHA with {name} ({e})")
                         self._record("captcha", "ok", f"{name} could not read the CAPTCHA ({e}); asking a person")
                         machine = False                # stop using the reader for the rest of the run
                         answer = self.ask_human("captcha", "Type the characters in the CAPTCHA image", image)
@@ -1098,6 +1171,8 @@ class TaxPortalAgent:
                                  f"Attempt {attempt} rejected: {msg}")
                     continue
                 return  # modal closed; the download event should follow
+            if machine and not fallback:
+                raise self._give_up_captcha(f"{name} did not get the CAPTCHA through in {tries} tries")
             raise self._stop("captcha_rejected", "The portal rejected the CAPTCHA answer"
                              + (f" {tries} times." if mode != "test" else " (is the portal in CAPTCHA_MODE=test?)."))
 

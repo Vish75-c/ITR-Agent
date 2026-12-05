@@ -27,6 +27,7 @@ services:
     environment:
       # Xvfb gives Chromium a screen, so run it visible — this is the whole point.
       TAX_FETCH_HEADLESS: "false"
+      TAX_FETCH_IN_DOCKER: "1"     # lets run_tax_fetch start when backend/.env says TAX_FETCH_WORKER=docker
       TAX_FETCH_NO_SANDBOX: "1"     # Chromium needs this to start as root in a container
       DISPLAY: ":99"
       # Reach the host's PostgreSQL. host.docker.internal resolves via extra_hosts below.

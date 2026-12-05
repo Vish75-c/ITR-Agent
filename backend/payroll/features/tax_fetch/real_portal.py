@@ -1447,8 +1447,7 @@ def await_download(tab, log, downloads, pages, *, ask_captcha=None, captcha_trie
             if answers >= captcha_tries:
                 raise PortalStop("captcha_rejected", f"The portal rejected the CAPTCHA {answers} times.")
             answers += 1
-            log(f"  the portal shows a CAPTCHA{' again (the last answer was rejected)' if answers > 1 else ''}; "
-                "asking a person")
+            log(f"  the portal shows a CAPTCHA{' again (the last answer was rejected)' if answers > 1 else ''}")
             answer = ask_captcha(captcha_image(tab, box))
             if not answer:
                 raise PortalStop("captcha_needed", "No CAPTCHA answer was given.")
@@ -1475,6 +1474,124 @@ def await_download(tab, log, downloads, pages, *, ask_captcha=None, captcha_trie
             log(f"  still no file after {give_up_s} s; giving up on this download")
             return None
     return None
+
+
+# ---------------------------------------------------------------- Activity History
+# A large AIS JSON is not downloaded at once: the portal queues it ("Since the file is large,
+# your download request has been submitted successfully (Reference ID: ...)") and lists it
+# under Activity History on the AIS site, with a Download control once it is ready (run #146).
+ACTIVITY_HISTORY_RE = re.compile(r"^\s*Activity History\s*$", I)
+ACTIVITY_ROWS = "tr, mat-row, [role='row']"
+ACTIVITY_DOWNLOAD = ("button, a, mat-icon, img, i, span, [role='button'], [title*='download' i], "
+                     "[alt*='download' i], [aria-label*='download' i], [mattooltip*='download' i], "
+                     "[ng-reflect-message*='download' i]")
+ACTIVITY_LOAD_S = 15
+ACTIVITY_DOWNLOAD_TIMEOUT_S = 90
+
+
+def open_activity_history(tab, log, assist=None):
+    """Open the AIS site's Activity History (where queued downloads are delivered)."""
+    close_dialog(tab)
+    for loc in (tab.get_by_role("link", name=ACTIVITY_HISTORY_RE), tab.get_by_role("tab", name=ACTIVITY_HISTORY_RE),
+                tab.get_by_role("button", name=ACTIVITY_HISTORY_RE), tab.get_by_role("menuitem", name=ACTIVITY_HISTORY_RE),
+                tab.get_by_text(ACTIVITY_HISTORY_RE)):
+        el = loc.first
+        if _visible(el):
+            log("  opening Activity History")
+            _click(el)
+            break
+    else:
+        opened = assist and assist(
+            tab, "Open 'Activity History' on the AIS site: the list of earlier download requests with their "
+                 "Reference IDs. Do not download anything.",
+            lambda: _visible(tab.get_by_text(re.compile(r"Reference ID|Request(ed)? (ID|on|date)", I)).first))
+        if not opened:
+            log(dump_controls(tab))
+            raise PortalStop("ais_queued", "Could not find Activity History on the AIS site "
+                             "(the controls are in the run log).")
+    _wait_until(tab, lambda: tab.locator(ACTIVITY_ROWS).count() > 1, ACTIVITY_LOAD_S)
+    _settle(tab, 5000, 1000)
+
+
+def _download_control(row):
+    ctl = row.locator(ACTIVITY_DOWNLOAD).filter(
+        has_text=re.compile(r"^\s*(download|file_download|get_app|cloud_download)\s*$", I))
+    attr = row.locator("[title*='download' i], [alt*='download' i], [aria-label*='download' i], "
+                       "[mattooltip*='download' i], [ng-reflect-message*='download' i]")
+    for loc in (ctl, attr, row.get_by_role("button", name=re.compile(r"download", I))):
+        for i in range(min(loc.count(), 5)):
+            if _visible(loc.nth(i)):
+                return loc.nth(i)
+    return None
+
+
+def _row_text(row):
+    try:
+        return re.sub(r"\s+", " ", row.inner_text(timeout=2000)).strip()
+    except PWError:
+        return ""
+
+
+def find_activity_row(tab, ref=None, fy=None):
+    """(row, download control or None, how it was found) for a queued AIS JSON.
+
+    By Reference ID first. If that request is not ready yet (or has no id), the newest row for
+    the same financial year that does offer a download: an earlier request for that year."""
+    rows = tab.locator(ACTIVITY_ROWS)
+    if ref:
+        mine = rows.filter(has_text=re.compile(re.escape(ref)))
+        if mine.count():
+            row = mine.last                           # innermost when rows nest
+            ctl = _download_control(row)
+            if ctl is not None or not fy:
+                return row, ctl, f"Reference ID {ref}"
+    if fy:
+        a, b = fy.split("-")
+        year_re = re.compile(rf"{a}\s*-\s*(?:20)?{b[-2:]}(?!\d)")
+        for i in range(min(rows.count(), 60)):        # the list is newest first
+            row = rows.nth(i)
+            text = _row_text(row)
+            if not year_re.search(text) or (re.search(r"\bPDF\b", text, I) and not re.search(r"JSON|Utility", text, I)):
+                continue
+            ctl = _download_control(row)
+            if ctl is not None:
+                return row, ctl, f"an earlier request for FY {fy}"
+    if ref:
+        mine = rows.filter(has_text=re.compile(re.escape(ref)))
+        if mine.count():
+            return mine.last, None, f"Reference ID {ref}"
+    return None, None, None
+
+
+def download_from_activity_history(tab, log, ref=None, fy=None, ask_captcha=None, captcha_tries=3):
+    """Download a queued AIS JSON from Activity History (already open). Returns the Download.
+    PortalStop ais_queued when the request is not listed or not ready yet."""
+    row, ctl, how = find_activity_row(tab, ref, fy)
+    what = f"FY {fy}" + (f" (Reference ID {ref})" if ref else "")
+    if row is None:
+        raise PortalStop("ais_queued", f"The queued AIS for {what} is not in Activity History yet.")
+    text = _row_text(row)
+    log(f"  Activity History row ({how}): {text[:160]}")
+    if ctl is None:
+        raise PortalStop("ais_queued", f"The queued AIS for {what} is still being prepared "
+                         f"(Activity History shows: {text[:120]}). The next fetch downloads it.")
+    downloads, pages = [], []
+    on_download = lambda d: downloads.append(d)
+    on_page = lambda p: pages.append(p)
+    tab.on("download", on_download)
+    tab.context.on("page", on_page)
+    try:
+        log("  clicking Download in Activity History")
+        _click(ctl)
+        dl = await_download(tab, log, downloads, pages, ask_captcha=ask_captcha, captcha_tries=captcha_tries,
+                            timeout_s=ACTIVITY_DOWNLOAD_TIMEOUT_S, reclick=lambda: _click(ctl), fmt="JSON")
+    finally:
+        tab.remove_listener("download", on_download)
+        tab.context.remove_listener("page", on_page)
+    if dl is None:
+        raise PortalStop("download_missing", f"The Activity History download for {what} did not start "
+                         f"within {ACTIVITY_DOWNLOAD_TIMEOUT_S} s.")
+    return dl
 
 
 CAPTCHA_INPUTS = ("#captchaInput", "input[id*='captcha' i]", "input[name*='captcha' i]",

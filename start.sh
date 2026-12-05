@@ -114,7 +114,10 @@ say "Starting"
 wait_for portal http://localhost:8300/login 40
 start_bg django backend .venv/bin/python manage.py runserver 127.0.0.1:8000 --noreload
 wait_for django http://127.0.0.1:8000/api/auth/session/ 30
-if [ "${TAX_FETCH_WORKER:-local}" = docker ]; then
+# TAX_FETCH_WORKER from the shell, else backend/.env, else local. Use docker for live-portal
+# runs: AIS refuses headless Chrome (every ais_access failure, runs 122-136, was headless).
+WORKER=${TAX_FETCH_WORKER:-$(grep -E '^TAX_FETCH_WORKER=' backend/.env | cut -d= -f2)}
+if [ "${WORKER:-local}" = docker ]; then
   # Run the worker in a container (non-headless Chromium on Xvfb, so AIS downloads work
   # with no window). See docker/README.md; Docker and the Postgres user must be set up first.
   command -v docker >/dev/null || die "TAX_FETCH_WORKER=docker but Docker is not installed (see docker/README.md)"
@@ -135,6 +138,6 @@ cat <<EOF
   Staff app      http://localhost:5173        sign in as: staff$( [ -f "$RUN/staff_password" ] && echo " / $(cat "$RUN/staff_password")" )
   Mock portal    http://localhost:8300/login  any test PAN, password Test@1234
   Django API     http://127.0.0.1:8000/api/tax-fetch/   (admin: /admin/)
-  LLM fallback   TAX_FETCH_LLM=${LLM:-auto} (api if ANTHROPIC_API_KEY is set, else Claude Code CLI)
+  LLM fallback   TAX_FETCH_LLM=${LLM:-auto} (auto: Groq if GROQ_API_KEY is set, else the Claude API, else Claude Code CLI)
   Logs           .run/*.log            Stop with ./stop.sh
 EOF

@@ -5,7 +5,7 @@
     .venv/bin/python -m payroll.features.tax_fetch.cli fetch-returns --pan EFGPR7890P [--years N]
     .venv/bin/python -m payroll.features.tax_fetch.cli reach-ais --pan BCDPM5678L
 
-Common flags: --headed (show the browser), --llm auto|api|cli|none, --no-llm,
+Common flags: --headed (show the browser), --llm auto|groq|api|cli|none, --no-llm,
 --human-otp, --human-captcha (a person types the CAPTCHA), --auto-captcha
 (the Claude Code CLI reads the CAPTCHA image and the agent types it).
 
@@ -52,7 +52,7 @@ def main(argv=None):
     common.add_argument("--pan", required=True)
     common.add_argument("--portal-url", help="the (mock) e-filing website (default: $TAX_PORTAL_URL or localhost:8300)")
     common.add_argument("--headed", action="store_true", help="show the browser window")
-    common.add_argument("--llm", choices=["auto", "api", "cli", "relay", "none"], default=None,
+    common.add_argument("--llm", choices=["auto", "groq", "api", "cli", "relay", "none"], default=None,
                         help="api = Anthropic SDK, cli = Claude Code CLI, auto = API key if set else CLI")
     common.add_argument("--no-llm", action="store_true", help="same as --llm none")
     common.add_argument("--human-otp", action="store_true", help="ask for the OTP instead of using the test OTP")

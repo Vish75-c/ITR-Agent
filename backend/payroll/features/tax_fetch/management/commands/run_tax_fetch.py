@@ -4,15 +4,28 @@ Picks queued runs one at a time (oldest first) and runs the agent for each.
 No extra services: the queue is the FetchRun table in PostgreSQL.
 """
 
+import os
 import signal
 import socket
 import time
 
 from django.conf import settings
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandError
 
 from ... import services
 from ...worker import RunExecutor
+
+
+def refuse_outside_docker(environ=os.environ):
+    """TAX_FETCH_WORKER=docker (backend/.env) means only the Docker worker may take runs.
+
+    Every worker polls the same queue, so a second worker on the Mac would take some of the
+    runs. Headless Chrome on the Mac is refused by AIS (ais_access on every run it took,
+    #122-#136), so it must not start. docker-compose.yml sets TAX_FETCH_IN_DOCKER=1."""
+    if environ.get("TAX_FETCH_WORKER", "").strip() == "docker" and environ.get("TAX_FETCH_IN_DOCKER") != "1":
+        raise CommandError(
+            "TAX_FETCH_WORKER=docker in backend/.env: runs go to the Docker worker only "
+            "(docker compose up -d --build worker). To run a worker here instead, remove that line.")
 
 
 class Command(BaseCommand):
@@ -26,6 +39,7 @@ class Command(BaseCommand):
                             help="worker name (runs it left half-done are marked failed on restart)")
 
     def handle(self, *args, once=False, drain=False, name=None, **opts):
+        refuse_outside_docker()
         executor = RunExecutor()
         recovered = executor.db(services.recover_abandoned_runs, name)
         if recovered:

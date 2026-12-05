@@ -224,21 +224,6 @@ def test_fetch_ais_ocr_captcha_retries_on_a_fresh_image(tmp_path):
     assert os.path.exists(saved.path)
 
 
-def test_fetch_ais_ocr_hands_over_to_a_person(tmp_path):
-    ocr = FakeOcr("WRONG1", "WRONG2")
-    asked = []
-
-    def person(kind, prompt, image):
-        asked.append(kind)
-        return "TEST01"
-
-    agent, saved = fetch("ABCDE1234F", tmp_path, captcha_mode="auto", captcha_reader=ocr,
-                         captcha_machine_tries=2, ask_human=person)
-    assert len(ocr.images) == 2 and asked == ["captcha"]
-    assert any("did not get the CAPTCHA through; asking a person" in s["detail"] for s in agent.steps)
-    assert os.path.exists(saved.path)
-
-
 def test_fetch_ais_ocr_gives_up_without_a_person(tmp_path):
     with pytest.raises(AgentStopped) as e:
         fetch("ABCDE1234F", tmp_path, captcha_mode="auto", captcha_reader=FakeOcr("A", "B"), captcha_machine_tries=2)
@@ -399,3 +384,14 @@ def test_llm_navigation_filed_returns_through_hover_menus(tmp_path):
 def test_llm_navigation_without_llm_falls_back_to_fixed_route(tmp_path):
     agent = run("ABCDE1234F", navigator=None, tmp_path=tmp_path, navigation="llm")
     assert any(s["step"] == "llm" and s["status"] == "skipped" for s in agent.steps)
+
+
+def test_fetch_ais_reader_gives_up_without_asking_a_person_by_default(tmp_path):
+    # After the reader's tries the download is
+    # given up (a year-only stop), even though a person could answer.
+    asked = []
+    with pytest.raises(AgentStopped) as e:
+        fetch("ABCDE1234F", tmp_path, captcha_mode="auto", captcha_reader=FakeOcr("W1", "W2"),
+              captcha_machine_tries=2, ask_human=lambda *a: asked.append(a) or "TEST01")
+    assert e.value.code == "captcha_rejected" and "given up" in e.value.message
+    assert asked == []

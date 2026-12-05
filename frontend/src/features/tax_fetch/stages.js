@@ -12,6 +12,7 @@ export const STAGES = [
 const STAGE_FOR_STEP = {
   start: 'logging_in', login: 'logging_in', otp: 'logging_in',
   open_ais: 'opening', open_returns: 'opening', llm: 'opening', select_fy: 'opening', read_returns: 'opening',
+  activity_history: 'opening',
   captcha: 'captcha', download: 'downloading', check: 'checking', saved: 'checking', done: 'checking',
 }
 

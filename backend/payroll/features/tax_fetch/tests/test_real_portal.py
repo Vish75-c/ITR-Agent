@@ -495,20 +495,6 @@ def test_ocr_reads_the_live_portal_captcha_without_a_person(tmp_path):
     assert saved.details["encrypted"] is True
 
 
-def test_ocr_hands_the_live_portal_captcha_to_a_person_after_its_tries(tmp_path):
-    ocr, person = FakeOcr("A", "B"), Person("2CJFN")
-    agent = _ocr_agent(tmp_path, ocr, person, tries=2)
-    try:
-        _route(agent)
-        agent.login(Credentials(PAN, "s3cret-Pass"))
-        saved = agent.fetch_ais()
-    finally:
-        agent.close()
-    assert len(ocr.images) == 2 and [k for k, _ in person.asked] == ["captcha"]
-    assert any("did not get the CAPTCHA through" in s["detail"] for s in agent.steps)
-    assert saved.details["encrypted"] is True
-
-
 def test_fixed_route_never_asks_claude(tmp_path):
     claude = ScriptedClaude(pick="AIS")
     agent = _agent(tmp_path, Person("2CJFN"), claude)
@@ -1276,7 +1262,8 @@ class _Saved:
 @pytest.mark.parametrize("code, why", [("download_missing", "download did not start"),
                                        ("file_check_failed", "file failed its check"),
                                        ("timeout", "timed out"),
-                                       ("ais_pdf_too_large", "too large")])
+                                       ("ais_pdf_too_large", "too large"),
+                                       ("ais_format_menu", "did not start from the format menu")])
 def test_ais_pdf_not_fetched_falls_back_to_the_json(tmp_path, code, why):
     agent = TaxPortalAgent(AgentConfig(portal_url=LOGIN_URL, media_dir=tmp_path, ais_docs=("pdf",)))
     tried = []
@@ -1302,3 +1289,33 @@ def test_ais_pdf_fallback_skips_stops_the_json_cannot_fix(tmp_path):
         with pytest.raises(AgentStopped) as stop:
             agent._fetch_ais_docs(fetch_doc, "2026-27", time.monotonic())
         assert stop.value.code == code
+
+
+def test_live_captcha_not_solved_in_its_tries_gives_up_the_year_not_the_run(tmp_path):
+    # ddddocr's 3 wrong answers lose only this AIS download; nobody is asked.
+    from payroll.features.tax_fetch.agent import YEAR_ONLY_STOPS
+    ocr, person = FakeOcr("A1", "B2", "C3"), Person("2CJFN")
+    agent = _ocr_agent(tmp_path, ocr, person, tries=3)
+    try:
+        _route(agent)
+        agent.login(Credentials(PAN, "s3cret-Pass"))
+        with pytest.raises(AgentStopped) as stop:
+            agent.fetch_ais()
+    finally:
+        agent.close()
+    assert len(ocr.images) == 3 and person.asked == []          # nobody in 'Needs you'
+    assert stop.value.code == "captcha_rejected" and stop.value.code in YEAR_ONLY_STOPS
+
+
+def test_live_captcha_unreadable_gives_up_without_a_person(tmp_path):
+    ocr, person = FakeOcr(""), Person("2CJFN")                  # the reader makes nothing out
+    agent = _ocr_agent(tmp_path, ocr, person, tries=3)
+    try:
+        _route(agent)
+        agent.login(Credentials(PAN, "s3cret-Pass"))
+        with pytest.raises(AgentStopped) as stop:
+            agent.fetch_ais()
+    finally:
+        agent.close()
+    assert person.asked == [] and stop.value.code == "captcha_rejected"
+    assert "could not make out the CAPTCHA" in stop.value.message

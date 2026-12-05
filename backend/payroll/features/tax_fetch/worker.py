@@ -30,6 +30,7 @@ STAGE_FOR_STEP = {
     "start": FetchRun.Stage.LOGGING_IN, "login": FetchRun.Stage.LOGGING_IN, "otp": FetchRun.Stage.LOGGING_IN,
     "open_ais": FetchRun.Stage.OPENING, "open_returns": FetchRun.Stage.OPENING, "llm": FetchRun.Stage.OPENING,
     "select_fy": FetchRun.Stage.OPENING, "read_returns": FetchRun.Stage.OPENING,
+    "activity_history": FetchRun.Stage.OPENING,
     "captcha": FetchRun.Stage.CAPTCHA,
     "download": FetchRun.Stage.DOWNLOADING,
     "check": FetchRun.Stage.CHECKING, "saved": FetchRun.Stage.CHECKING,
@@ -125,15 +126,20 @@ class RunExecutor:
                         s["failed"] = result.failed
                     return s
 
+                def do_queued():
+                    # AIS files the portal queued (too large to download at once), from Activity History.
+                    return agent.collect_queued_ais(
+                        on_saved=lambda saved: self.db(self._record_file, run, customer, saved, None))
+
                 if run.kind == FetchRun.Kind.AIS:
-                    summary = do_ais()
+                    summary = self._with_queued(agent, do_ais(), do_queued)
                 elif run.kind == FetchRun.Kind.FILED_RETURNS:
                     summary = do_returns()
                 else:
                     # Combined: one login, both fetches, in the same browser session (saves the
                     # second login). Each half is independent — one failing (except a dead
                     # session) does not stop the other, and both results are kept.
-                    summary = self._fetch_both(run, agent, do_ais, do_returns)
+                    summary = self._fetch_both(run, agent, do_ais, do_returns, do_queued)
                 if agent.portal_name:   # the live portal may only show the name on the AIS tab
                     self.db(services.sync_name_from_portal, customer, agent.portal_name)
                 # Navigation telemetry: deterministic by default, so llm_calls should be 0. Any
@@ -162,24 +168,53 @@ class RunExecutor:
     # either, so the whole run stops. Anything else is section-local and the other half proceeds.
     SESSION_FATAL = {"browser_error", "session_expired", "portal_unreachable", "rate_limited"}
 
-    def _fetch_both(self, run, agent, do_ais, do_returns):
+    def _fetch_both(self, run, agent, do_ais, do_returns, do_queued=None):
         """AIS then filed returns in one logged-in session. One half failing (short of a dead
         session) does not stop the other; both results are recorded under this run.
 
         AIS refusing its handover (ais_access) is tried once more after the filed returns: the
-        time they take is the pause before the retry, so the run gets no longer for it."""
+        time they take is the pause before the retry, so the run gets no longer for it. The
+        same pause lets the portal prepare any AIS file it queued, fetched last (do_queued)."""
         sections = {}
         for name, fn in (("ais", do_ais), ("filed_returns", do_returns)):
             sections[name] = self._section(agent, name, fn)
         if sections["ais"].get("error") == "ais_access":
             agent._record("open_ais", "ok", "Trying AIS once more now that the filed returns are done")
             sections["ais"] = self._section(agent, "ais", do_ais, retry=True)
+        if do_queued is not None:
+            sections["ais"] = self._with_queued(agent, sections["ais"], do_queued)
         files = sum(s.get("files", 0) for s in sections.values())
         new = sum(s.get("new", 0) for s in sections.values())
         failed = [f for s in sections.values() for f in (s.get("failed") or [])]
         years = (sections["ais"].get("years") or []) + (sections["filed_returns"].get("years") or [])
         return {"years": years, "files": files, "new": new, "unchanged": files - new,
                 "failed": failed, "ais": sections["ais"], "filed_returns": sections["filed_returns"]}
+
+    def _with_queued(self, agent, ais, do_queued):
+        """The AIS summary after fetching the files the portal queued (agent.ais_queued) from
+        Activity History: those years move from failed to fetched. Anything short of a dead
+        session going wrong here leaves them as ais_queued; the run is not failed for it."""
+        if not getattr(agent, "ais_queued", None):
+            return ais
+        try:
+            got = do_queued()
+        except AgentStopped as e:
+            if e.code in self.SESSION_FATAL:
+                raise
+            agent._record("done", "done", f"Activity History could not be used ({e.code}: {e.message}); "
+                                          "the queued AIS years stay not fetched.")
+            return ais
+        if not got.files:
+            return ais
+        fetched = {f"FY {y}: ais_queued" for y in got.years}
+        ais = dict(ais)
+        ais["failed"] = [f for f in ais.get("failed") or [] if f not in fetched]
+        ais["years"] = list(ais.get("years") or []) + got.years
+        ais["files"] = ais.get("files", 0) + len(got.files)
+        ais["new"] = ais.get("new", 0) + len(got.new_files)
+        ais["unchanged"] = ais["files"] - ais["new"]
+        ais["from_activity_history"] = got.years
+        return ais
 
     def _section(self, agent, name, fn, retry=False):
         """One half of a combined run; a non-fatal stop becomes that half's failure summary."""

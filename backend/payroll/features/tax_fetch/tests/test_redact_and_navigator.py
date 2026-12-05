@@ -184,3 +184,60 @@ def test_prompt_marks_menus_and_lists_history():
     assert "[1] button (menu, already open): e-File" in p
     assert "[2] button (opens a menu): Income Tax Returns" in p and "[3] a: AIS" in p
     assert "1. On page 'ais' you opened the menu 'e-File'." in p
+
+
+# ------------------------------------------------------------------------ Groq navigator
+
+import io as _io
+import json as _json
+
+import pytest
+
+from payroll.features.tax_fetch.navigator import GroqNavigator, NavigatorError, make_navigator as _make_navigator
+
+
+class _FakeGroq:
+    """Stands in for urllib's urlopen: records the request, answers like Groq."""
+
+    def __init__(self, content='{"action":"click","element":2,"option":null,"reason":"AIS link"}',
+                 finish="stop", error=None):
+        self.content, self.finish, self.error, self.requests = content, finish, error, []
+
+    def __call__(self, req, timeout=None):
+        self.requests.append(_json.loads(req.data))
+        if self.error:
+            raise self.error
+        body = {"choices": [{"finish_reason": self.finish, "message": {"content": self.content}}]}
+        return _io.BytesIO(_json.dumps(body).encode())
+
+
+def test_groq_navigator_returns_a_decision_with_strict_json():
+    fake = _FakeGroq()
+    nav = GroqNavigator(api_key="k", opener=fake)
+    d = nav.decide("Open AIS", "[NAME] dashboard", [Element(1, "link", "Dashboard"), Element(2, "link", "AIS")])
+    assert d.action == "click" and d.element == 2
+    sent = fake.requests[0]
+    assert sent["model"] == "openai/gpt-oss-120b" and sent["temperature"] == 0
+    assert sent["response_format"]["json_schema"]["strict"] is True
+    assert "[NAME] dashboard" in sent["messages"][1]["content"]
+
+
+def test_groq_navigator_says_unsure_on_a_bad_or_cut_reply():
+    assert GroqNavigator(api_key="k", opener=_FakeGroq(content="not json")).decide("g", "", []).action == "unsure"
+    assert GroqNavigator(api_key="k", opener=_FakeGroq(finish="length")).locate("g", "", []).action == "unsure"
+
+
+def test_groq_navigator_errors_are_navigator_errors():
+    import urllib.error
+    with pytest.raises(NavigatorError, match="GROQ_API_KEY"):
+        GroqNavigator(api_key="").decide("g", "", [])
+    bad_key = urllib.error.HTTPError(GroqNavigator.__module__, 401, "no", {}, _io.BytesIO(b"{}"))
+    with pytest.raises(NavigatorError, match="invalid"):
+        GroqNavigator(api_key="k", opener=_FakeGroq(error=bad_key)).decide("g", "", [])
+
+
+def test_make_navigator_picks_groq(monkeypatch):
+    monkeypatch.setenv("GROQ_API_KEY", "k")
+    assert isinstance(_make_navigator("auto"), GroqNavigator)
+    nav = _make_navigator("groq", model="claude-opus-5-5")        # a Claude model name is ignored
+    assert isinstance(nav, GroqNavigator) and nav.model == "openai/gpt-oss-120b"

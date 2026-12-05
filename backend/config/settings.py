@@ -90,7 +90,7 @@ TAX_FETCH = {
     "PORTAL_KIND": os.environ.get("TAX_FETCH_PORTAL_KIND", "auto"),
     "CAPTCHA_MODE": os.environ.get("TAX_FETCH_CAPTCHA_MODE", "test"),  # test (live portal: ddddocr) | ddddocr | auto (Claude Code) | human
     "OTP_MODE": os.environ.get("TAX_FETCH_OTP_MODE", "test"),          # test | human
-    "LLM": os.environ.get("TAX_FETCH_LLM", "auto"),                    # auto | api | cli | relay | none
+    "LLM": os.environ.get("TAX_FETCH_LLM", "auto"),                    # auto | groq | api | cli | relay | none
     "NAVIGATION": os.environ.get("TAX_FETCH_NAVIGATION", "fixed"),     # fixed (deterministic) | llm
     # Off for mock portals with fictional accounts. A real deployment MUST set this to 1
     # (DPDP Act, 2023): then every customer needs a recorded consent before any run.

@@ -47,8 +47,8 @@ Flags: `--navigation llm|fixed`, `--headed` shows the browser, `--no-llm` never 
 | Step | What the agent does |
 |---|---|
 | CAPTCHA, test mode (`TAX_FETCH_CAPTCHA_MODE=test`) | types `TEST01` once; if the portal rejects it, stop with `captcha_rejected` (the portal is probably not in test mode) |
-| CAPTCHA, ddddocr mode (`TAX_FETCH_CAPTCHA_MODE=ddddocr`; on a live portal also `test`) | keeps only the black text (the AIS lines are coloured) and reads it with ddddocr on this machine ([captcha_dddd.py](captcha_dddd.py), free, no API key, no network); up to `TAX_FETCH_CAPTCHA_MACHINE_TRIES` (3) tries, each with a fresh image, then a person (up to 3 more) if one is available, otherwise stop with `captcha_rejected` |
-| CAPTCHA, auto mode (`TAX_FETCH_CAPTCHA_MODE=auto`) | screenshots the image and the Claude Code CLI reads it; up to `TAX_FETCH_CAPTCHA_MACHINE_TRIES` (3) tries, each with a fresh image, then a person (up to 3 more) if one is available, otherwise stop with `captcha_rejected` |
+| CAPTCHA, ddddocr mode (`TAX_FETCH_CAPTCHA_MODE=ddddocr`; on a live portal also `test`) | keeps only the black text (the AIS lines are coloured) and reads it with ddddocr on this machine ([captcha_dddd.py](captcha_dddd.py), free, no API key, no network); up to `TAX_FETCH_CAPTCHA_MACHINE_TRIES` (3) tries, each with a fresh image, then stop with `captcha_rejected`: that AIS year is not fetched and the run carries on. Never goes to a person |
+| CAPTCHA, auto mode (`TAX_FETCH_CAPTCHA_MODE=auto`) | screenshots the image and the Claude Code CLI reads it; up to `TAX_FETCH_CAPTCHA_MACHINE_TRIES` (3) tries, each with a fresh image, then stop with `captcha_rejected`. Never goes to a person |
 | CAPTCHA, human mode | screenshots the image and asks a person; up to 3 tries, each with a fresh image |
 | Portal in `CAPTCHA_MODE=off` | no popup appears; the agent takes the download straight away |
 | Download | listens for Playwright's download event, then saves to a temp folder |
@@ -67,11 +67,12 @@ The helper keeps only near-black pixels (`TAX_FETCH_DDDDOCR_BLACK_CUTOFF`, 120),
 the AIS CAPTCHA's coloured lines, then ddddocr reads it. On the two live AIS CAPTCHAs it was
 tested on it read both right (the old Tesseract reader read neither; it was removed, and
 `TAX_FETCH_CAPTCHA_MODE=ocr` now means ddddocr on a live portal). The first read takes ~4 s
-while the model loads, later ones ~0.1 s. If the helper is missing, CAPTCHAs go to a person.
+while the model loads, later ones ~0.1 s. If the helper is missing, the download is given up (`captcha_rejected`).
+CAPTCHAs never go to the "Needs you" inbox in this mode; only `TAX_FETCH_CAPTCHA_MODE=human` asks a person.
 
 | Setting | Default |
 |---|---|
-| `TAX_FETCH_CAPTCHA_MACHINE_TRIES` | 3 answers per CAPTCHA before a person takes over |
+| `TAX_FETCH_CAPTCHA_MACHINE_TRIES` | 3 answers per CAPTCHA, then that download is given up |
 | `TAX_FETCH_DDDDOCR_PYTHON` | the Python with ddddocr (default: this one if it has it, else `backend/.venv-captcha`) |
 | `TAX_FETCH_DDDDOCR_BLACK_CUTOFF` | 120: pixels darker than this count as text |
 

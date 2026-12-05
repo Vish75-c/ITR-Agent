@@ -55,7 +55,9 @@ class AgentConfig:
     # ddddocr / auto mode: answers the machine reader may submit for one CAPTCHA (each rejection shows a
     # fresh image) before it goes to a person.
     captcha_machine_tries: int = field(
-        default_factory=lambda: int(os.environ.get("TAX_FETCH_CAPTCHA_MACHINE_TRIES", "3")))
+        default_factory=lambda: int(os.environ.get("TAX_FETCH_CAPTCHA_MACHINE_TRIES", "3")))    # ddddocr / auto mode never asks a person: when the reader does not get the CAPTCHA through
+    # in its tries (or cannot run), that download is given up -- the AIS year is reported as
+    # not fetched (captcha_rejected) and the run carries on. Only human mode asks a person.
     max_human_captcha_tries: int = 3
     # How many more times to press Continue when the live portal answers "Request is not
     # authenticated" (EF500023) to the password step. EF500023 is the portal's session

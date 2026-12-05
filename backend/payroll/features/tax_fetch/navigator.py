@@ -327,8 +327,78 @@ class RelayNavigator:
                 p.unlink(missing_ok=True)
 
 
+# ------------------------------------------------------------------------ Groq
+
+GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
+GROQ_DEFAULT_MODEL = "openai/gpt-oss-120b"   # the strongest model on Groq for this (Dec 2026)
+
+
+class GroqNavigator:
+    """Same job as ClaudeNavigator, through Groq's OpenAI-compatible API (GROQ_API_KEY).
+
+    Strict JSON-schema output, so the reply is always a Decision. Only the redacted page text
+    and the numbered controls are sent, as with Claude. Standard library only (urllib)."""
+
+    def __init__(self, model=None, effort="medium", api_key=None, timeout=60, opener=None):
+        import os
+
+        self.model = model or os.environ.get("TAX_FETCH_GROQ_MODEL") or GROQ_DEFAULT_MODEL
+        self.effort = effort if effort in ("low", "medium", "high") else "medium"
+        self.api_key = os.environ.get("GROQ_API_KEY", "") if api_key is None else api_key
+        self.timeout = timeout
+        if opener is None:
+            import urllib.request
+            opener = urllib.request.urlopen
+        self._open = opener
+
+    def decide(self, goal, page_text, elements, history=(), tabs=()):
+        return self._ask(SYSTEM_PROMPT, Decision, DECISION_SCHEMA,
+                         build_prompt(goal, page_text, elements, history, tabs))
+
+    def locate(self, goal, page_text, elements):
+        return _as_decision(self._ask(LOCATE_SYSTEM_PROMPT, LocateDecision, LOCATE_SCHEMA,
+                                      build_locate_prompt(goal, page_text, elements)))
+
+    def _ask(self, system, model_cls, schema, prompt):
+        import json
+        import urllib.error
+        import urllib.request
+
+        if not self.api_key:
+            raise NavigatorError("No Groq credentials: set GROQ_API_KEY to enable the LLM fallback.")
+        body = {"model": self.model, "temperature": 0, "max_completion_tokens": 2000,
+                "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
+                "response_format": {"type": "json_schema",
+                                    "json_schema": {"name": "decision", "strict": True, "schema": schema}}}
+        if self.model.startswith("openai/gpt-oss"):
+            body["reasoning_effort"] = self.effort
+        req = urllib.request.Request(GROQ_URL, data=json.dumps(body).encode(), method="POST", headers={
+            "Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json",
+            "User-Agent": "itr-agent/1.0"})
+        try:
+            with self._open(req, timeout=self.timeout) as resp:
+                data = json.load(resp)
+        except urllib.error.HTTPError as e:
+            detail = e.read().decode(errors="replace")[:300]
+            if e.code == 401:
+                raise NavigatorError("Groq API key missing or invalid (set GROQ_API_KEY).") from e
+            raise NavigatorError(f"Groq API error {e.code}: {detail}") from e
+        except (urllib.error.URLError, TimeoutError) as e:
+            raise NavigatorError(f"Could not reach the Groq API: {e}") from e
+
+        choice = (data.get("choices") or [{}])[0]
+        content = (choice.get("message") or {}).get("content")
+        if choice.get("finish_reason") != "stop" or not content:
+            return model_cls(action="unsure", element=None, reason=f"model stopped: {choice.get('finish_reason')}")
+        try:
+            return model_cls.model_validate_json(content)
+        except ValueError:
+            return model_cls(action="unsure", element=None, reason="model reply was not a valid decision")
+
+
 def make_navigator(kind="auto", model=None, effort="medium"):
-    """kind: api | cli | relay | auto (API if ANTHROPIC_API_KEY is set, else the CLI if installed) | none."""
+    """kind: groq | api | cli | relay | auto (Groq if GROQ_API_KEY is set, else the Claude API if
+    ANTHROPIC_API_KEY is set, else the Claude Code CLI if installed) | none."""
     import os
     import shutil
 
@@ -336,6 +406,8 @@ def make_navigator(kind="auto", model=None, effort="medium"):
         return None
     if kind == "relay":
         return RelayNavigator()
+    if kind == "groq" or (kind == "auto" and os.environ.get("GROQ_API_KEY")):
+        return GroqNavigator(model=model if model and not model.startswith("claude") else None, effort=effort)
     if kind == "auto":
         if os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN"):
             kind = "api"
