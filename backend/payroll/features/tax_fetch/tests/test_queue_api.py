@@ -450,6 +450,9 @@ def test_api_run_screenshot(api, settings):
 def test_worker_command_drains_queue(pace, settings, monkeypatch):
     from io import StringIO
     from django.core.management import call_command
+    # backend/.env may say TAX_FETCH_WORKER=docker (only the container may take runs); this
+    # test runs the command here on purpose.
+    monkeypatch.delenv("TAX_FETCH_WORKER", raising=False)
     # The command takes its LLM and route settings from backend/.env. A developer's .env may say
     # TAX_FETCH_LLM=relay, which waits 10 minutes per move for an answer nobody gives here: pin
     # the fixed route with no LLM (this test is about draining the queue, not about the route).
