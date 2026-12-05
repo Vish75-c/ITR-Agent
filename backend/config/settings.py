@@ -10,7 +10,8 @@ load_dotenv(BASE_DIR / ".env")
 
 SECRET_KEY = os.environ["DJANGO_SECRET_KEY"]
 DEBUG = os.environ.get("DJANGO_DEBUG", "0") == "1"
-ALLOWED_HOSTS = ["localhost", "127.0.0.1"]
+ALLOWED_HOSTS = ["localhost", "127.0.0.1"] + [
+    h.strip() for h in os.environ.get("DJANGO_EXTRA_ALLOWED_HOSTS", "").split(",") if h.strip()]
 # The React app (Vite, port 5173) proxies /api to Django, so requests are same-origin.
 CSRF_TRUSTED_ORIGINS = ["http://localhost:5173", "http://127.0.0.1:5173"]
 SESSION_COOKIE_HTTPONLY = True
@@ -25,6 +26,7 @@ INSTALLED_APPS = [
     "django.contrib.staticfiles",
     "rest_framework",
     "payroll.features.tax_fetch.apps.TaxFetchConfig",
+    "payroll.features.api_access.apps.ApiAccessConfig",
 ]
 
 MIDDLEWARE = [
@@ -81,6 +83,19 @@ REST_FRAMEWORK = {
     "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.IsAuthenticated"],
 }
 
+# Shared cache: the public API's rate-limit counters. Local memory is per process (fine for one
+# dev server); production with several API processes must set CACHE_URL=redis://... so they
+# all count together (pip install redis).
+CACHES = {"default": {"BACKEND": "django.core.cache.backends.redis.RedisCache",
+                      "LOCATION": os.environ["CACHE_URL"]}} if os.environ.get("CACHE_URL") else {
+    "default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
+
+# ---- public API for client companies (api_access feature)
+PUBLIC_API = {
+    # Webhook URLs must be https; plain http only for local development.
+    "ALLOW_HTTP_WEBHOOKS": os.environ.get("PUBLIC_API_ALLOW_HTTP_WEBHOOKS", "1" if DEBUG else "0") == "1",
+}
+
 # ---- tax-fetch feature
 TAX_FETCH = {
     "FERNET_KEY": os.environ.get("TAX_FETCH_FERNET_KEY", ""),
@@ -108,5 +123,6 @@ LOGGING = {
     "version": 1,
     "disable_existing_loggers": False,
     "handlers": {"console": {"class": "logging.StreamHandler"}},
-    "loggers": {"tax_fetch": {"handlers": ["console"], "level": "INFO"}},
+    "loggers": {"tax_fetch": {"handlers": ["console"], "level": "INFO"},
+                "api_access": {"handlers": ["console"], "level": "INFO"}},
 }
