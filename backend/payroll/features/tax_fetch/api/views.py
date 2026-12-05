@@ -9,7 +9,7 @@ from rest_framework.response import Response
 from django.conf import settings
 
 from .. import services
-from ..models import AuditEvent, FetchedFile, FetchRun, FiledReturn, HumanRequest, TaxCustomer
+from ..models import STAFF_WORKSPACE, AuditEvent, FetchedFile, FetchRun, FiledReturn, HumanRequest, TaxCustomer
 from . import serializers as s
 
 
@@ -23,7 +23,8 @@ class CustomerViewSet(viewsets.ReadOnlyModelViewSet):
     """GET list/detail; POST create (consent required); password, withdraw-consent, DELETE."""
 
     serializer_class = s.TaxCustomerSerializer
-    queryset = TaxCustomer.objects.prefetch_related("runs")
+    # The staff app's own customers only; other workspaces (the client API) manage theirs.
+    queryset = TaxCustomer.objects.filter(workspace=STAFF_WORKSPACE).prefetch_related("runs")
 
     def create(self, request):
         data = s.TaxCustomerCreateSerializer(data=request.data)
@@ -59,7 +60,7 @@ class CustomerViewSet(viewsets.ReadOnlyModelViewSet):
     def portals(self, request):
         """Websites in use, for the add-customer form's suggestions (the local portal first)."""
         from ..models import default_portal_url
-        urls = set(TaxCustomer.objects.values_list("portal_url", flat=True))
+        urls = set(TaxCustomer.objects.filter(workspace=STAFF_WORKSPACE).values_list("portal_url", flat=True))
         default = default_portal_url()
         return Response({"default": default, "portals": [default] + sorted(urls - {default}),
                          "require_consent": services.consent_required()})

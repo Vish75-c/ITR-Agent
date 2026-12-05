@@ -1,6 +1,6 @@
 from rest_framework import serializers
 
-from ..models import AuditEvent, FetchedFile, FetchRun, FiledReturn, HumanRequest, RunStep, TaxCustomer
+from ..models import STAFF_WORKSPACE, AuditEvent, FetchedFile, FetchRun, FiledReturn, HumanRequest, RunStep, TaxCustomer
 
 
 class TaxCustomerSerializer(serializers.ModelSerializer):
@@ -95,7 +95,8 @@ class FetchRunDetailSerializer(FetchRunSerializer):
 
 
 class FetchRunCreateSerializer(serializers.Serializer):
-    customer = serializers.PrimaryKeyRelatedField(queryset=TaxCustomer.objects.all())
+    # Staff runs are for staff customers only (API workspaces queue their own runs).
+    customer = serializers.PrimaryKeyRelatedField(queryset=TaxCustomer.objects.filter(workspace=STAFF_WORKSPACE))
     kind = serializers.ChoiceField(choices=FetchRun.Kind.choices)
     fy = serializers.RegexField(r"^\d{4}-\d{2}$", required=False, allow_null=True)
     years = serializers.IntegerField(required=False, min_value=0, max_value=50, default=0)  # 0 = TAX_FETCH_RETURN_YEARS (3)

@@ -5,11 +5,13 @@ from datetime import timedelta
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
-from django.db import transaction
+from django.db import connection, transaction
+from django.db.models import Exists, OuterRef
 from django.utils import timezone
 
-from .models import (AuditEvent, FetchedFile, FetchRun, HumanRequest, TaxCustomer, default_portal_url,
-                     normalize_portal_url)
+from .models import (STAFF_WORKSPACE, AuditEvent, FetchedFile, FetchRun, HumanRequest, TaxCustomer,
+                     default_portal_url, normalize_portal_url)
+from .signals import announce_run_finished
 
 
 def _portal(url):
@@ -54,7 +56,7 @@ def add_customer(*, pan, password, name="", consent_note="", portal_url=None, ac
     """`name` may be blank: the agent fills it in from the portal after its first login."""
     pan = pan.strip().upper()
     portal = _portal(portal_url)
-    if TaxCustomer.objects.filter(pan=pan, portal_url=portal).exists():
+    if TaxCustomer.objects.filter(workspace=STAFF_WORKSPACE, pan=pan, portal_url=portal).exists():
         raise ServiceError("duplicate_pan", f"{pan} is already a customer on {portal}.")
     consent_note = (consent_note or "").strip()
     if not consent_note:
@@ -95,7 +97,8 @@ def change_portal(customer, portal_url, actor=None):
     portal = _portal(portal_url)
     if portal == customer.portal_url:
         return customer
-    if TaxCustomer.objects.filter(pan=customer.pan, portal_url=portal).exclude(pk=customer.pk).exists():
+    if (TaxCustomer.objects.filter(workspace=customer.workspace, pan=customer.pan, portal_url=portal)
+            .exclude(pk=customer.pk).exists()):
         raise ServiceError("duplicate_pan", f"{customer.pan} is already a customer on {portal}.")
     if customer.runs.filter(status__in=FetchRun.ACTIVE).exists():
         raise ServiceError("run_active", "Wait for the current run to finish before changing the website.")
@@ -173,11 +176,34 @@ def request_run(customer, kind, *, actor=None, fy=None, years=0):
     return run
 
 
+# Runs holding a portal session right now.
+IN_FLIGHT = (FetchRun.Status.RUNNING, FetchRun.Status.NEEDS_YOU)
+# Postgres advisory-lock key that serialises claims (any constant unique to this purpose).
+CLAIM_LOCK_KEY = 0x7A5F_0001
+
+
+def _serialise_claims():
+    """Hold a transaction-scoped advisory lock: one claim at a time across all workers, so
+    the 'is this PAN already in flight?' check below cannot race with another claim."""
+    if connection.vendor == "postgresql":
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT pg_advisory_xact_lock(%s)", [CLAIM_LOCK_KEY])
+
+
 def claim_next_run(worker_name):
-    """Take the oldest queued run. SKIP LOCKED lets several workers share the queue safely."""
+    """Take the oldest queued run whose taxpayer is not already in flight.
+
+    The portal allows one session per PAN: two workspaces (e.g. the staff app and an API
+    client) fetching the same PAN at once would log each other out. Such a run is skipped
+    (left queued) until the other one finishes. Claims are serialised by an advisory lock,
+    and SKIP LOCKED keeps workers from ever taking the same row."""
     with transaction.atomic():
-        run = (FetchRun.objects.select_for_update(skip_locked=True)
-               .filter(status=FetchRun.Status.QUEUED).order_by("created_at", "id").first())
+        _serialise_claims()
+        in_flight = FetchRun.objects.filter(status__in=IN_FLIGHT, customer__pan=OuterRef("customer__pan"),
+                                            customer__portal_url=OuterRef("customer__portal_url"))
+        run = (FetchRun.objects.select_for_update(skip_locked=True, of=("self",))
+               .filter(status=FetchRun.Status.QUEUED).exclude(Exists(in_flight))
+               .order_by("created_at", "id").first())
         if run is None:
             return None
         run.status = FetchRun.Status.RUNNING
@@ -202,6 +228,7 @@ def recover_abandoned_runs(worker_name):
         run.save()
         run.human_requests.filter(status=HumanRequest.Status.WAITING).update(status=HumanRequest.Status.EXPIRED)
         audit(AuditEvent.Action.RUN_FINISHED, run=run, status=run.status, error_code=run.error_code)
+        announce_run_finished(run)
         n += 1
     return n
 

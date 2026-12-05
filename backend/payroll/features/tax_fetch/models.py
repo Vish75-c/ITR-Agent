@@ -41,7 +41,23 @@ def portal_slug(url):
                   f"{parts.path}".lower()).strip("-")
 
 
+STAFF_WORKSPACE = ""   # customers added in the staff app; other workspaces belong to other features
+
+
+def workspace_dir_name(workspace):
+    """A workspace name as a single safe folder name ('api-7' stays 'api-7')."""
+    name = re.sub(r"[^a-z0-9-]+", "-", workspace.lower()).strip("-")
+    if not name:
+        raise ValueError(f"Workspace {workspace!r} has no usable folder name.")
+    return name
+
+
 class TaxCustomer(models.Model):
+    # Who this customer record belongs to. "" = the staff app (every existing row). Another
+    # feature (e.g. the client API) uses its own workspace, so the same PAN can exist once per
+    # workspace with its own password and files, never shared.
+    workspace = models.CharField(max_length=50, blank=True, default=STAFF_WORKSPACE, db_default=STAFF_WORKSPACE,
+                                 db_index=True)
     pan = models.CharField(max_length=10)
     name = models.CharField(max_length=200, blank=True, help_text="read from the portal after login")
     # The (mock) e-filing website this taxpayer's account lives on; the agent launches here.
@@ -59,7 +75,8 @@ class TaxCustomer(models.Model):
 
     class Meta:
         ordering = ["name", "portal_url"]
-        constraints = [models.UniqueConstraint(fields=["pan", "portal_url"], name="uniq_pan_per_portal")]
+        constraints = [models.UniqueConstraint(fields=["workspace", "pan", "portal_url"],
+                                               name="uniq_pan_per_portal_per_workspace")]
 
     def __str__(self):
         return f"{self.name or 'name not read yet'} ({self.pan})"
@@ -71,8 +88,12 @@ class TaxCustomer(models.Model):
     @property
     def media_dir(self):
         """Root folder for this customer's portal: the plan's layout for the local portal,
-        a per-website subfolder for any other, so one PAN on two websites never mixes files."""
+        a per-website subfolder for any other, so one PAN on two websites never mixes files.
+        A non-staff workspace gets its own subtree (workspaces/<name>/...), so the same PAN in
+        two workspaces never shares a file; the staff workspace keeps the original paths."""
         base = Path(settings.TAX_FETCH["MEDIA_DIR"])
+        if self.workspace:
+            base = base / "workspaces" / workspace_dir_name(self.workspace)
         return base if self.is_default_portal else base / "portals" / portal_slug(self.portal_url)
 
     @property

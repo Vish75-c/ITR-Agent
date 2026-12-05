@@ -7,7 +7,7 @@ from django.contrib.auth import get_user_model
 from django.core.management.base import BaseCommand
 
 from ... import services
-from ...models import TaxCustomer
+from ...models import STAFF_WORKSPACE, TaxCustomer
 
 TEST_TAXPAYERS = [
     ("ABCDE1234F", "Aarav Sharma"), ("BCDPM5678L", "Priya Menon"), ("CDEPK9012M", "Rohan Kapoor"),
@@ -25,7 +25,7 @@ class Command(BaseCommand):
 
     def handle(self, *args, staff_user=None, staff_password=None, **opts):
         for pan, name in TEST_TAXPAYERS:
-            if TaxCustomer.objects.filter(pan=pan).exists():
+            if TaxCustomer.objects.filter(workspace=STAFF_WORKSPACE, pan=pan).exists():
                 self.stdout.write(f"  exists  {pan} {name}")
                 continue
             services.add_customer(pan=pan, name=name, password=TEST_PASSWORD,

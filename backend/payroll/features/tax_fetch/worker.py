@@ -22,6 +22,7 @@ from .config import AgentConfig, Credentials
 from .errors import AgentStopped
 from .models import AuditEvent, FetchedFile, FetchRun, FiledReturn, HumanRequest, RunStep
 from .navigator import make_navigator
+from .signals import announce_run_finished
 
 log = logging.getLogger("tax_fetch")
 
@@ -297,6 +298,7 @@ class RunExecutor:
                 type(run.customer).objects.filter(pk=run.customer_id).update(last_fetched_at=run.finished_at)
             services.audit(AuditEvent.Action.RUN_FINISHED, run=run, status=status, error_code=error_code,
                            seconds=run.seconds, llm_calls=llm_calls)
+            announce_run_finished(run)      # subscribers' errors are logged, never raised
             return run
         return self.db(save)
 
